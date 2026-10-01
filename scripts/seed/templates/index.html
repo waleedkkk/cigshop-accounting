@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>🧪 محرك المحاكاة — CIGShop</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0f0f1a; color: #e0e0e0; font-family: 'Segoe UI', Tahoma, sans-serif; }
+  header { background: #1a1a2e; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #2a2a4a; }
+  header h1 { font-size: 18px; color: #4ecca3; }
+  .container { max-width: 900px; margin: 24px auto; padding: 0 16px; }
+  .scenarios { display: flex; gap: 16px; margin-bottom: 24px; }
+  .scenario-card { flex: 1; background: #16213e; border: 2px solid #2a2a4a; border-radius: 10px; padding: 16px; cursor: pointer; transition: all 0.2s; }
+  .scenario-card:hover { border-color: #4ecca3; }
+  .scenario-card.selected { border-color: #4ecca3; background: #1a2a4a; }
+  .scenario-card h3 { font-size: 15px; margin-bottom: 6px; }
+  .scenario-card p { font-size: 12px; color: #888; }
+  .stats { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .stat { background: #0f3460; border-radius: 4px; padding: 3px 8px; font-size: 11px; color: #4ecca3; }
+  .controls { display: flex; gap: 12px; margin-bottom: 24px; }
+  button { padding: 10px 24px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-family: inherit; font-weight: bold; }
+  #btn-seed { background: #4ecca3; color: #0f0f1a; }
+  #btn-reset { background: #e94560; color: white; }
+  #btn-stop { background: #444; color: white; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .progress-section { margin-bottom: 16px; }
+  .progress-label { font-size: 13px; color: #aaa; margin-bottom: 6px; }
+  .progress-bar { background: #1a1a2e; border-radius: 4px; height: 8px; overflow: hidden; }
+  .progress-fill { background: #4ecca3; height: 100%; width: 0%; transition: width 0.3s; border-radius: 4px; }
+  .log-section summary { cursor: pointer; color: #4ecca3; font-size: 13px; padding: 8px 0; user-select: none; }
+  .log-box { background: #0d0d1a; border: 1px solid #2a2a4a; border-radius: 6px; padding: 12px; max-height: 300px; overflow-y: auto; font-family: 'Courier New', monospace; font-size: 12px; margin-top: 8px; }
+  .log-line { padding: 2px 0; line-height: 1.6; }
+  .log-line.ok { color: #4ecca3; }
+  .log-line.warn { color: #febc2e; }
+  .log-line.err { color: #e94560; }
+  .log-line.info { color: #aaa; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧪 محرك المحاكاة — CIGShop</h1>
+  <span id="conn-status" style="font-size:13px;color:#4ecca3;">🟢 جاهز</span>
+</header>
+
+<div class="container">
+  <div class="scenarios" id="scenarios">
+    {% for key, s in scenarios.items() %}
+    <div class="scenario-card {% if loop.first %}selected{% endif %}" data-key="{{ key }}" onclick="selectScenario('{{ key }}', this)">
+      <h3>{{ s.label }}</h3>
+      <p>{{ s.description }}</p>
+      <div class="stats">
+        <span class="stat">📦 {{ s.products }}</span>
+        <span class="stat">👥 {{ s.customers + s.suppliers }}</span>
+        <span class="stat">🛒 {{ s.transactions }}</span>
+        <span class="stat">💸 {{ s.expenses }}</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="controls">
+    <button id="btn-seed" onclick="startSeed()">▶ بدء الحقن</button>
+    <button id="btn-reset" onclick="startReset()">🗑 مسح الكل</button>
+    <button id="btn-stop" onclick="stopOp()" disabled>⏹ إيقاف</button>
+  </div>
+
+  <div class="progress-section">
+    <div class="progress-label" id="progress-label">جاهز</div>
+    <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+  </div>
+
+  <details class="log-section" open>
+    <summary>📋 سجل العمليات</summary>
+    <div class="log-box" id="log-box"></div>
+  </details>
+</div>
+
+<script>
+let selectedScenario = '{{ first_scenario }}';
+let eventSource = null;
+
+function selectScenario(key, el) {
+  selectedScenario = key;
+  document.querySelectorAll('.scenario-card').forEach(c => c.classList.remove('selected'));
+  el.classList.add('selected');
+}
+
+function setButtons(running) {
+  document.getElementById('btn-seed').disabled = running;
+  document.getElementById('btn-reset').disabled = running;
+  document.getElementById('btn-stop').disabled = !running;
+}
+
+function addLog(msg) {
+  const box = document.getElementById('log-box');
+  const div = document.createElement('div');
+  const cls = msg.startsWith('✅') || msg.startsWith('🎉') || msg.startsWith('🚀') ? 'ok'
+             : msg.startsWith('❌') ? 'err'
+             : msg.startsWith('⚠️') ? 'warn' : 'info';
+  div.className = 'log-line ' + cls;
+  div.textContent = msg;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+
+  const fills = {'منتجات': 20, 'أطراف': 35, 'معاملات': 70, 'بنود': 80, 'دفعات': 90, 'مصاريف': 95};
+  for (const [key, pct] of Object.entries(fills)) {
+    if (msg.includes(key)) document.getElementById('progress-fill').style.width = pct + '%';
+  }
+  if (msg.startsWith('🎉')) document.getElementById('progress-fill').style.width = '100%';
+  if (msg.startsWith('✅ اكتملت')) document.getElementById('progress-fill').style.width = '100%';
+}
+
+function listenStream() {
+  if (eventSource) eventSource.close();
+  eventSource = new EventSource('/stream');
+  eventSource.onmessage = e => {
+    if (e.data === 'ping') return;
+    addLog(e.data);
+    document.getElementById('progress-label').textContent = e.data;
+    if (e.data.startsWith('🎉') || e.data.startsWith('✅ اكتملت') || e.data.startsWith('⏹')) {
+      setButtons(false);
+      eventSource.close();
+    }
+  };
+}
+
+function startSeed() {
+  document.getElementById('log-box').innerHTML = '';
+  document.getElementById('progress-fill').style.width = '0%';
+  setButtons(true);
+  fetch('/seed', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({scenario: selectedScenario})});
+  listenStream();
+}
+
+function startReset() {
+  if (!confirm('هل أنت متأكد من مسح كل البيانات؟')) return;
+  document.getElementById('log-box').innerHTML = '';
+  document.getElementById('progress-fill').style.width = '0%';
+  setButtons(true);
+  fetch('/reset', {method: 'POST'});
+  listenStream();
+}
+
+function stopOp() {
+  fetch('/stop', {method: 'POST'});
+}
+</script>
+</body>
+</html>

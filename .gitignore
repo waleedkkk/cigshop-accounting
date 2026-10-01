@@ -1,0 +1,45 @@
+# Worktrees
+.worktrees/
+worktrees/
+
+# Gradle
+.gradle/
+.gradle-home/
+gradle-home/
+build/
+local.properties
+
+# APK / Build outputs
+*.apk
+*.aab
+*.dex
+*.class
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# JVM crash logs
+hs_err_*.log
+
+# Temp files
+.tmp/
+tmp/
+*.tmp
+
+# Archives (should not be versioned)
+*.zip
+
+# Debug / build logs
+debug.log
+build_output.txt
+
+# Python cache
+__pycache__/
+*.pyc

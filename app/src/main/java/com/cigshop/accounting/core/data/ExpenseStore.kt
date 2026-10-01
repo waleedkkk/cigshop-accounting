@@ -1,0 +1,329 @@
+package com.cigshop.accounting.core.data
+
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.Snapshot
+import com.cigshop.accounting.ui.components.DateFilter
+import com.cigshop.accounting.ui.components.isWithinDays
+import com.cigshop.accounting.ui.components.CustomDateHolder
+import com.cigshop.accounting.ui.components.matchesDate
+import java.math.BigDecimal
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.sync.SupabaseSyncService
+import com.cigshop.accounting.core.auth.CurrentUser
+import com.cigshop.accounting.core.model.Role
+import com.cigshop.accounting.core.security.PermissionPolicy
+import java.util.concurrent.atomic.AtomicInteger
+
+data class ExpItem(
+    val id: String,
+    val date: String,
+    val category: String,
+    val notes: String,
+    val amount: BigDecimal,
+    val paid: BigDecimal,
+    val due: BigDecimal,
+    val status: String,
+    val statusLabel: String,
+    val dueDate: String? = "",
+    val paymentMethod: String? = "",
+    val isRecurring: Boolean = false,
+    val recurringFrequency: String? = "",
+    val lastGenerated: String? = "",
+    val isVariableAmount: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val safeDueDate: String get() = dueDate ?: ""
+    val safePaymentMethod: String get() = paymentMethod ?: ""
+    val safeRecurringFrequency: String get() = recurringFrequency ?: ""
+    val safeLastGenerated: String get() = lastGenerated ?: ""
+}
+
+object ExpenseStore {
+    private val nextId = AtomicInteger(20)
+    private const val STORE_KEY = "expenses"
+
+    fun persist() { StorePersistence.save(STORE_KEY, expenses.toList()) }
+
+    fun loadFromDisk() {
+        val saved = StorePersistence.load<List<ExpItem>>(STORE_KEY)
+        if (saved != null) {
+            expenses.clear()
+            expenses.addAll(saved)
+            nextId.set((expenses.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
+        }
+    }
+
+    /** Merge remote records using updatedAt timestamps to resolve conflicts */
+    fun mergeRemote(remote: List<ExpItem>) {
+        val localMap = expenses.associateBy { it.id }.toMutableMap()
+        val remoteIds = remote.map { it.id }.toSet()
+        for (item in remote) {
+            val local = localMap[item.id]
+            if (local == null || item.updatedAt >= local.updatedAt) {
+                localMap[item.id] = item
+            }
+        }
+        // Remove local records deleted on remote (zombie prevention)
+        val recentThreshold = System.currentTimeMillis() - 600_000L
+        localMap.keys.toList().forEach { id ->
+            if (id !in remoteIds) {
+                val local = localMap[id]
+                if (local != null && local.updatedAt < recentThreshold) {
+                    localMap.remove(id)
+                }
+            }
+        }
+        expenses.clear()
+        expenses.addAll(localMap.values.sortedByDescending { it.date })
+        nextId.set((expenses.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
+        persist()
+    }
+
+    private val defaultCategories = listOf("كهرباء", "رواتب", "نقل", "إيجار", "صيانة", "أخرى")
+
+    val categories: List<String>
+        get() {
+            val custom = com.cigshop.accounting.feature.settings.SettingsStore.customExpenseCategories
+            return if (custom.isNotEmpty()) custom else defaultCategories
+        }
+
+    val expenses = mutableStateListOf<ExpItem>()
+
+    fun todayStr(): String {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        return sdf.format(Date())
+    }
+
+    private fun computeStatus(amount: BigDecimal, paid: BigDecimal): Pair<String, String> {
+        val due = (amount - paid).coerceAtLeast(BigDecimal.ZERO)
+        val status = when {
+            due <= BigDecimal.ZERO -> "FULL"
+            paid <= BigDecimal.ZERO -> "CREDIT"
+            else -> "PARTIAL"
+        }
+        val statusLabel = when (status) { "FULL" -> "مسدد"; "CREDIT" -> "مستحق"; else -> "جزئي" }
+        return status to statusLabel
+    }
+
+    fun add(category: String, notes: String, amount: BigDecimal, paid: BigDecimal, dueDate: String = "", paymentMethod: String = "", isRecurring: Boolean = false, recurringFrequency: String = "", isVariableAmount: Boolean = false): ExpItem? {
+        val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return null
+        if (!PermissionPolicy.canAddExpense(role)) return null
+        require(amount > BigDecimal.ZERO) { "مبلغ المصروف يجب أن يكون أكبر من صفر" }
+        require(paid >= BigDecimal.ZERO) { "المبلغ المدفوع لا يمكن أن يكون سالباً" }
+        require(category.isNotBlank()) { "الفئة مطلوبة" }
+        val clampedPaid = paid.min(amount)
+        val due = (amount - clampedPaid).coerceAtLeast(BigDecimal.ZERO)
+        val (status, statusLabel) = computeStatus(amount, clampedPaid)
+        val exp = ExpItem(nextId.getAndIncrement().toString(), todayStr(), category, notes, amount, clampedPaid, due, status, statusLabel, dueDate, paymentMethod, isRecurring, recurringFrequency, isVariableAmount = isVariableAmount)
+        expenses.add(0, exp)
+        persist()
+        SupabaseSyncService.upsertExpense(exp)
+        return exp
+    }
+
+    fun update(id: String, category: String, notes: String, amount: BigDecimal, paid: BigDecimal, dueDate: String = "", paymentMethod: String = "", isRecurring: Boolean = false, recurringFrequency: String = "", isVariableAmount: Boolean = false) {
+        val idx = expenses.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            val clampedPaid = paid.min(amount)
+            val due = (amount - clampedPaid).coerceAtLeast(BigDecimal.ZERO)
+            val (status, statusLabel) = computeStatus(amount, clampedPaid)
+            expenses[idx] = expenses[idx].copy(
+                category = category, notes = notes,
+                amount = amount, paid = clampedPaid, due = due,
+                status = status, statusLabel = statusLabel,
+                dueDate = dueDate, paymentMethod = paymentMethod,
+                isRecurring = isRecurring, recurringFrequency = recurringFrequency,
+                isVariableAmount = isVariableAmount,
+                updatedAt = System.currentTimeMillis()
+            )
+            persist()
+            SupabaseSyncService.upsertExpense(expenses[idx])
+        }
+    }
+
+    fun remove(id: String) {
+        val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return
+        if (!PermissionPolicy.canDeleteExpense(role)) return
+        val removed = expenses.removeAll { it.id == id }
+        if (removed) { persist(); SupabaseSyncService.deleteExpense(id) }
+    }
+
+    fun addPayment(id: String, paymentAmount: BigDecimal) {
+        require(paymentAmount > BigDecimal.ZERO) { "مبلغ الدفعة يجب أن يكون أكبر من صفر" }
+        val idx = expenses.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            val exp = expenses[idx]
+            val newPaid = (exp.paid + paymentAmount).coerceAtMost(exp.amount)
+            val newDue = (exp.amount - newPaid).coerceAtLeast(BigDecimal.ZERO)
+            val (status, statusLabel) = computeStatus(exp.amount, newPaid)
+            expenses[idx] = exp.copy(paid = newPaid, due = newDue, status = status, statusLabel = statusLabel, updatedAt = System.currentTimeMillis())
+            persist()
+            SupabaseSyncService.upsertExpense(expenses[idx])
+        }
+    }
+
+    /** Update lastGenerated date on a recurring expense template */
+    fun updateLastGenerated(id: String, date: String) {
+        val idx = expenses.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            expenses[idx] = expenses[idx].copy(lastGenerated = date, updatedAt = System.currentTimeMillis())
+            persist()
+            SupabaseSyncService.upsertExpense(expenses[idx])
+        }
+    }
+
+    /** Add a generated recurring expense (new unpaid expense) */
+    fun addGenerated(category: String, notes: String, amount: BigDecimal, date: String): ExpItem {
+        val (status, statusLabel) = computeStatus(amount, BigDecimal.ZERO)
+        val exp = ExpItem(
+            nextId.getAndIncrement().toString(), date, category, notes, amount,
+            BigDecimal.ZERO, amount, status, statusLabel,
+            "", "", false, ""
+        )
+        expenses.add(0, exp)
+        persist()
+        SupabaseSyncService.upsertExpense(exp)
+        return exp
+    }
+
+    fun filteredByDate(filter: DateFilter): List<ExpItem> {
+        return when (filter) {
+            DateFilter.ALL -> expenses.toList()
+            DateFilter.TODAY -> expenses.filter { it.date == todayStr() }
+            DateFilter.WEEK -> expenses.filter { isWithinDays(it.date, 7) }
+            DateFilter.MONTH -> expenses.filter { isWithinDays(it.date, 30) }
+            DateFilter.YEAR -> expenses.filter { isWithinDays(it.date, 365) }
+            DateFilter.CUSTOM -> {
+                val target = CustomDateHolder.selectedDate
+                if (target.isNotEmpty()) expenses.filter { matchesDate(it.date, target) } else expenses.toList()
+            }
+        }
+    }
+
+    fun todayExpenses(): BigDecimal {
+        val today = todayStr()
+        return expenses.filter { it.date == today }.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
+    }
+
+    fun monthTotal(): BigDecimal =
+        expenses.filter { isWithinDays(it.date, 30) }.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
+
+    fun lastMonthTotal(): BigDecimal {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
+        val cal = java.util.Calendar.getInstance()
+        val today = cal.time
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+        val thirtyAgo = cal.time
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
+        val sixtyAgo = cal.time
+        return expenses.filter {
+            try {
+                val d = sdf.parse(it.date)
+                d != null && d.after(sixtyAgo) && !d.after(thirtyAgo)
+            } catch (_: Exception) { false }
+        }.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount }
+    }
+
+    fun pendingExpenses(): List<ExpItem> {
+        val sdf = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val today = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val tomorrow = (today.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
+
+        return expenses.filter { exp ->
+            exp.due > BigDecimal.ZERO && exp.safeDueDate.isNotEmpty() &&
+            try {
+                val dueDate = sdf.parse(exp.safeDueDate)
+                dueDate != null && !dueDate.after(tomorrow.time)
+            } catch (_: Exception) { false }
+        }.sortedByDescending { it.due }
+    }
+
+    /** Smart expense alerts: upcoming + overdue expenses with severity */
+    fun smartExpenseAlerts(reminderDays: Int = 3): List<SmartExpenseAlert> {
+        val sdf = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val today = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val todayMs = today.timeInMillis
+        val msPerDay = 86_400_000L
+
+        return expenses.filter { exp ->
+            exp.due > BigDecimal.ZERO && exp.safeDueDate.isNotEmpty()
+        }.mapNotNull { exp ->
+            try {
+                val dueDateParsed = sdf.parse(exp.safeDueDate) ?: return@mapNotNull null
+                val daysUntilDue = (dueDateParsed.time - todayMs) / msPerDay
+                if (daysUntilDue <= reminderDays) {
+                    val (severity, label) = when {
+                        daysUntilDue < -60 -> "HIGH" to "⚠️ متأخر +${-daysUntilDue} يوم"
+                        daysUntilDue < 0   -> "HIGH" to "🔴 متأخر ${-daysUntilDue} يوم"
+                        daysUntilDue == 0L -> "MEDIUM" to "🟡 مستحق اليوم"
+                        else               -> "LOW" to "🟢 مستحق خلال $daysUntilDue يوم"
+                    }
+                    SmartExpenseAlert(exp.category, exp.notes, exp.due, severity, label, daysUntilDue)
+                } else null
+            } catch (_: Exception) { null }
+        }.sortedWith(compareBy<SmartExpenseAlert> {
+            when (it.severity) { "HIGH" -> 0; "MEDIUM" -> 1; else -> 2 }
+        }.thenByDescending { it.amount })
+    }
+
+    data class SmartExpenseAlert(
+        val category: String,
+        val notes: String,
+        val amount: BigDecimal,
+        val severity: String,
+        val label: String,
+        val daysUntilDue: Long
+    )
+
+    fun renameCategoryInExpenses(oldCategory: String, newCategory: String) {
+        val now = System.currentTimeMillis()
+        var changed = false
+        Snapshot.withMutableSnapshot {
+            expenses.forEachIndexed { i, exp ->
+                if (exp.category == oldCategory) {
+                    val updated = exp.copy(category = newCategory, updatedAt = now)
+                    expenses[i] = updated
+                    SupabaseSyncService.upsertExpense(updated)
+                    changed = true
+                }
+            }
+        }
+        if (changed) persist()
+    }
+
+    fun renamePaymentMethodInExpenses(oldMethod: String, newMethod: String) {
+        val now = System.currentTimeMillis()
+        var changed = false
+        Snapshot.withMutableSnapshot {
+            expenses.forEachIndexed { i, exp ->
+                if (exp.safePaymentMethod == oldMethod) {
+                    val updated = exp.copy(paymentMethod = newMethod, updatedAt = now)
+                    expenses[i] = updated
+                    SupabaseSyncService.upsertExpense(updated)
+                    changed = true
+                }
+            }
+        }
+        if (changed) persist()
+    }
+
+    /**
+     * Returns expense totals grouped by category for the last 30 days.
+     * Result: List of Pair(categoryName, total) sorted highest→lowest
+     */
+    fun categoryBreakdown(): List<Pair<String, BigDecimal>> {
+        return expenses.filter { isWithinDays(it.date, 30) }
+            .groupBy { it.category }
+            .map { (cat, items) -> cat to items.fold(BigDecimal.ZERO) { acc, e -> acc + e.amount } }
+            .sortedByDescending { it.second }
+    }
+}

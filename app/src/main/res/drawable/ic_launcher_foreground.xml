@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Cigar body - diagonal, thick rounded rectangle -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-30">
+        <!-- Cigar main body (tan/brown) -->
+        <path
+            android:fillColor="#C4956A"
+            android:pathData="M30,49 L78,49 Q82,49 82,54 Q82,59 78,59 L30,59 Q26,59 26,54 Q26,49 30,49z" />
+        <!-- Cigar band (orange accent ring) -->
+        <path
+            android:fillColor="#E8872A"
+            android:pathData="M62,49 L68,49 L68,59 L62,59z" />
+        <!-- Cigar band inner detail -->
+        <path
+            android:fillColor="#D4741E"
+            android:pathData="M63.5,50.5 L66.5,50.5 L66.5,57.5 L63.5,57.5z" />
+        <!-- Cigar tip (darker burned end) -->
+        <path
+            android:fillColor="#8B5E3C"
+            android:pathData="M26,50 L30,49 L30,59 L26,58 Q23,54 26,50z" />
+        <!-- Cigar ash tip -->
+        <path
+            android:fillColor="#D0C8BC"
+            android:pathData="M23,51 L26,50 L26,58 L23,57 Q21,54 23,51z" />
+        <!-- Smoke wisps -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.3"
+            android:pathData="M20,48 Q17,42 19,36 Q20,33 18,28"
+            android:strokeWidth="1.5"
+            android:strokeColor="#FFFFFF"
+            android:strokeAlpha="0.25" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.2"
+            android:pathData="M23,46 Q21,40 24,34 Q25,30 22,25"
+            android:strokeWidth="1.2"
+            android:strokeColor="#FFFFFF"
+            android:strokeAlpha="0.2" />
+    </group>
+
+    <!-- Shekel currency symbol (₪) bottom-right -->
+    <path
+        android:fillColor="#E8872A"
+        android:pathData="M62,68 L62,82 M66,68 L66,78 Q66,82 70,82 L72,82 M58,68 Q58,68 56,68 Q52,68 52,72 L52,82"
+        android:strokeWidth="2.8"
+        android:strokeColor="#E8872A"
+        android:strokeLineCap="round" />
+</vector>
