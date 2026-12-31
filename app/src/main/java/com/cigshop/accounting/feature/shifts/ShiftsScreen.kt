@@ -22,11 +22,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cigshop.accounting.core.data.AuditLogStore
-import com.cigshop.accounting.core.data.ExpenseStore
-import com.cigshop.accounting.core.data.PaymentStore
 import com.cigshop.accounting.core.data.ShiftItem
 import com.cigshop.accounting.core.data.ShiftStore
-import com.cigshop.accounting.core.data.TransactionStore
 import com.cigshop.accounting.core.i18n.MoneyFormatter
 import com.cigshop.accounting.ui.components.EmptyState
 import com.cigshop.accounting.ui.components.GradientHeader
@@ -40,12 +37,10 @@ fun ShiftsScreen(
     val context = LocalContext.current
     val shifts = ShiftStore.shifts
     val openShift = ShiftStore.currentOpenShift
-    val txSize = TransactionStore.transactions.size
-    val expSize = ExpenseStore.expenses.size
-    val paySize = PaymentStore.payments.size
 
     var showOpenDialog by remember { mutableStateOf(false) }
     var closingTarget by remember { mutableStateOf<ShiftItem?>(null) }
+    val openSummary = openShift?.let { ShiftStore.computeSummary(it) }
 
     Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         GradientHeader(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
@@ -68,10 +63,8 @@ fun ShiftsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (openShift != null) {
-                val summary = remember(openShift.id, txSize, expSize, paySize) {
-                    ShiftStore.computeSummary(openShift)
-                }
+            if (openShift != null && openSummary != null) {
+                val summary = openSummary
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -215,7 +208,7 @@ fun ShiftsScreen(
     }
 
     closingTarget?.let { shift ->
-        val summary = remember(shift.id, txSize, expSize, paySize) { ShiftStore.computeSummary(shift) }
+        val summary = ShiftStore.computeSummary(shift)
         CloseShiftDialog(
             expectedCash = summary.expectedCash,
             onDismiss = { closingTarget = null },
