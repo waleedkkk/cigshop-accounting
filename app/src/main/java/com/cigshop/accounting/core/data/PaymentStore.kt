@@ -2,13 +2,16 @@ package com.cigshop.accounting.core.data
 
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.Snapshot
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
+import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.sync.DeltaMergeHelper
+import com.cigshop.accounting.core.sync.SupabaseSyncService
 import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.cigshop.accounting.core.persistence.StorePersistence
-import com.cigshop.accounting.core.sync.SupabaseSyncService
-import java.util.concurrent.atomic.AtomicInteger
 
 data class PaymentRecord(
     val id: String,
@@ -18,52 +21,88 @@ data class PaymentRecord(
     val method: String,     // "نقدي", "تحويل", "شيك"
     val notes: String,
     val txId: String? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
 )
 
 object PaymentStore {
-    private val nextId = AtomicInteger(1)
     private const val STORE_KEY = "payments"
+    const val TABLE_NAME = "payments"
     private val dateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.US)
 
     private fun parseDate(dateStr: String): Long =
         try { dateFmt.parse(dateStr)?.time ?: 0L } catch (_: Exception) { 0L }
 
-    fun persist() { StorePersistence.save(STORE_KEY, payments.toList()) }
-
-    fun loadFromDisk() {
-        val saved = StorePersistence.load<List<PaymentRecord>>(STORE_KEY)
-        if (saved != null) {
-            payments.clear()
-            payments.addAll(saved)
-            nextId.set((payments.mapNotNull { it.id.removePrefix("pay-").toIntOrNull() }.maxOrNull() ?: 0) + 1)
+    fun persist() {
+        if (LocalDatabaseManager.isInitialized) {
+            val snapshot = payments.toList()
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.paymentDao().upsertAll(snapshot.map { it.toEntity() })
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, payments.toList())
         }
     }
 
-    /** Merge remote records using updatedAt timestamps to resolve conflicts */
-    fun mergeRemote(remote: List<PaymentRecord>) {
-        val localMap = payments.associateBy { it.id }.toMutableMap()
-        val remoteIds = remote.map { it.id }.toSet()
-        for (item in remote) {
-            val local = localMap[item.id]
-            if (local == null || item.updatedAt >= local.updatedAt) {
-                localMap[item.id] = item
+    private fun persistSingle(record: PaymentRecord) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.paymentDao().upsert(record.toEntity())
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, record.id, "UPSERT", record.updatedAt)
+        } else {
+            StorePersistence.save(STORE_KEY, payments.toList())
         }
-        // Remove local records deleted on remote (zombie prevention)
-        val recentThreshold = System.currentTimeMillis() - 600_000L
-        localMap.keys.toList().forEach { id ->
-            if (id !in remoteIds) {
-                val local = localMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localMap.remove(id)
-                }
+    }
+
+    private fun persistSoftDelete(id: String, now: Long) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.paymentDao().softDelete(id, now, now)
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, id, "DELETE", now)
+        } else {
+            StorePersistence.save(STORE_KEY, payments.toList())
+        }
+    }
+
+    fun loadFromDisk() {
+        val loaded = if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.flushBlocking()
+            LocalDatabaseManager.db!!.paymentDao().getActiveAll().map { it.toDomain() }
+        } else {
+            StorePersistence.load<List<PaymentRecord>>(STORE_KEY).orEmpty()
         }
         payments.clear()
-        payments.addAll(localMap.values.sortedByDescending { parseDate(it.date) })
-        nextId.set((payments.mapNotNull { it.id.removePrefix("pay-").toIntOrNull() }.maxOrNull() ?: 0) + 1)
-        persist()
+        payments.addAll(loaded.sortedByDescending { parseDate(it.date) })
+    }
+
+    fun mergeRemote(remote: List<PaymentRecord>) {
+        mergeRemoteDelta(remote, isFullPull = true)
+    }
+
+    fun mergeRemoteDelta(remote: List<PaymentRecord>, isFullPull: Boolean) {
+        val merged = DeltaMergeHelper.merge(
+            local = payments.toList(),
+            remote = remote,
+            isFullPull = isFullPull,
+            idOf = { it.id },
+            updatedAtOf = { it.updatedAt },
+            deletedAtOf = { it.deletedAt }
+        )
+        payments.clear()
+        payments.addAll(merged.activeItems.sortedByDescending { parseDate(it.date) })
+        if (LocalDatabaseManager.isInitialized) {
+            val upserts = merged.upserted
+            val deletes = merged.deletedIds
+            val now = System.currentTimeMillis()
+            LocalDatabaseManager.runWriteAsync { db ->
+                if (upserts.isNotEmpty()) db.paymentDao().upsertAll(upserts.map { it.toEntity() })
+                deletes.forEach { id -> db.paymentDao().softDelete(id, now, now) }
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, payments.toList())
+        }
     }
 
     val methods: List<String> get() = com.cigshop.accounting.feature.settings.SettingsStore.customPaymentMethods.ifEmpty { listOf("نقدي", "تحويل", "شيك") }
@@ -76,21 +115,40 @@ object PaymentStore {
     }
 
     fun add(partyName: String, amount: BigDecimal, method: String, notes: String, txId: String? = null): PaymentRecord {
-        val p = PaymentRecord("pay-${nextId.getAndIncrement()}", todayStr(), partyName, amount, method, notes, txId)
+        val p = PaymentRecord(
+            id = IdGenerator.newId("pay"),
+            date = todayStr(),
+            partyName = partyName,
+            amount = amount,
+            method = method,
+            notes = notes,
+            txId = txId,
+            updatedAt = System.currentTimeMillis()
+        )
         payments.add(0, p)
-        persist()
+        persistSingle(p)
         SupabaseSyncService.upsertPayment(p)
         return p
     }
 
-    fun remove(id: String) { val removed = payments.removeAll { it.id == id }; if (removed) { persist(); SupabaseSyncService.deletePayment(id) } }
+    fun remove(id: String) {
+        val removed = payments.removeAll { it.id == id }
+        if (removed) {
+            val now = System.currentTimeMillis()
+            persistSoftDelete(id, now)
+            SupabaseSyncService.deletePayment(id, now)
+        }
+    }
 
     fun removeByTxId(txId: String) {
         val toRemove = payments.filter { it.txId == txId }
         if (toRemove.isNotEmpty()) {
+            val now = System.currentTimeMillis()
             payments.removeAll { it.txId == txId }
-            persist()
-            toRemove.forEach { SupabaseSyncService.deletePayment(it.id) }
+            toRemove.forEach {
+                persistSoftDelete(it.id, now)
+                SupabaseSyncService.deletePayment(it.id, now)
+            }
         }
     }
 
@@ -99,18 +157,20 @@ object PaymentStore {
 
     fun renameMethodInPayments(oldMethod: String, newMethod: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedItems = mutableListOf<PaymentRecord>()
         Snapshot.withMutableSnapshot {
             payments.forEachIndexed { i, p ->
                 if (p.method == oldMethod) {
                     val updated = p.copy(method = newMethod, updatedAt = now)
                     payments[i] = updated
-                    SupabaseSyncService.upsertPayment(updated)
-                    changed = true
+                    updatedItems.add(updated)
                 }
             }
         }
-        if (changed) persist()
+        updatedItems.forEach { updated ->
+            persistSingle(updated)
+            SupabaseSyncService.upsertPayment(updated)
+        }
     }
 
     fun totalForParty(partyName: String): BigDecimal =

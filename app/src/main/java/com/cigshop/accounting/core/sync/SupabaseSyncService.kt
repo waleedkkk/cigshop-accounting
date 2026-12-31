@@ -4,29 +4,29 @@ import com.cigshop.accounting.core.auth.AuthSessionManager
 import com.cigshop.accounting.core.auth.CurrentUser
 import com.cigshop.accounting.core.auth.UserAccount
 import com.cigshop.accounting.core.data.*
+import com.cigshop.accounting.core.db.LocalDatabaseManager
 import com.google.gson.FieldNamingPolicy
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
 
 /**
- * Fire-and-forget sync service.
- * All sync is best-effort — local JSON store is the source of truth.
- * Failures are tracked in [syncFailureCount] for UI display.
+ * Sync service backed by Room outbox, batch upserts, soft-delete tombstones, and delta pulls.
  */
 object SupabaseSyncService {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    /** Observable count of recent sync failures (reset on successful full sync). */
     var syncFailureCount = androidx.compose.runtime.mutableIntStateOf(0)
         private set
 
-    /** Last sync error message for UI display. */
     var lastSyncError = androidx.compose.runtime.mutableStateOf("")
         private set
 
@@ -36,11 +36,14 @@ object SupabaseSyncService {
         lastSyncError.value = "$operation($id): ${SupabaseClient.lastError}"
     }
 
-    /** Reset failure counter (call after successful full sync). */
     fun resetFailureCount() { syncFailureCount.intValue = 0; lastSyncError.value = "" }
 
     private fun JsonObject.addOwnerUid(ownerUid: String = AuthSessionManager.tenantUid) {
         if (ownerUid.isNotBlank()) addProperty("owner_uid", ownerUid)
+    }
+
+    private fun JsonObject.addDeletedAt(deletedAt: Long?) {
+        if (deletedAt != null) addProperty("deleted_at", deletedAt) else add("deleted_at", JsonNull.INSTANCE)
     }
 
     private fun storageImagePath(productId: String): String {
@@ -48,22 +51,21 @@ object SupabaseSyncService {
         return if (uid.isNotBlank()) "$uid/$productId.jpg" else "$productId.jpg"
     }
 
-    // Gson configured for snake_case ↔ camelCase mapping (Supabase uses snake_case)
     private val snakeGson: Gson = GsonBuilder()
         .setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
-        .registerTypeAdapter(java.math.BigDecimal::class.java, com.google.gson.JsonSerializer<java.math.BigDecimal> { src, _, _ ->
+        .registerTypeAdapter(BigDecimal::class.java, com.google.gson.JsonSerializer<BigDecimal> { src, _, _ ->
             com.google.gson.JsonPrimitive(src?.toPlainString() ?: "0")
         })
-        .registerTypeAdapter(java.math.BigDecimal::class.java, com.google.gson.JsonDeserializer { json, _, _ ->
+        .registerTypeAdapter(BigDecimal::class.java, com.google.gson.JsonDeserializer { json, _, _ ->
             try {
-                java.math.BigDecimal(json.asString)
+                BigDecimal(json.asString)
             } catch (_: Exception) {
-                try { java.math.BigDecimal(json.asDouble) } catch (_: Exception) { java.math.BigDecimal.ZERO }
+                try { BigDecimal(json.asDouble) } catch (_: Exception) { BigDecimal.ZERO }
             }
         })
         .create()
 
-    // ── JSON builders (safe, no injection) ────────────────────────
+    // ── JSON builders ─────────────────────────────────────────────
 
     private fun txToJson(tx: TxItem, ownerPhone: String, includeTaxPercent: Boolean = true): String {
         val obj = JsonObject()
@@ -83,6 +85,7 @@ object SupabaseSyncService {
         obj.addProperty("due_date", tx.safeDueDate)
         obj.add("payment_history", snakeGson.toJsonTree(tx.safePaymentHistory))
         obj.addProperty("updated_at", tx.updatedAt)
+        obj.addDeletedAt(tx.deletedAt)
         obj.addProperty("discount_type", tx.discountType)
         obj.addProperty("discount_value", tx.discountValue.toPlainString())
         if (includeTaxPercent) obj.addProperty("tax_percent", tx.taxPercent.toPlainString())
@@ -91,7 +94,13 @@ object SupabaseSyncService {
         return obj.toString()
     }
 
-    private fun lineItemToJson(txId: String, li: TxLineItem, updatedAt: Long, ownerPhone: String): String {
+    private fun lineItemToJson(
+        txId: String,
+        li: TxLineItem,
+        updatedAt: Long,
+        ownerPhone: String,
+        deletedAt: Long? = null
+    ): String {
         val obj = JsonObject()
         obj.addProperty("id", "${txId}_${li.productId}")
         obj.addProperty("tx_id", txId)
@@ -104,6 +113,7 @@ object SupabaseSyncService {
         obj.addProperty("offer_saving", li.offerSaving.toPlainString())
         obj.addProperty("cost_at_sale", li.safeCostAtSale.toPlainString())
         obj.addProperty("updated_at", updatedAt)
+        obj.addDeletedAt(deletedAt)
         obj.addProperty("owner_phone", ownerPhone)
         obj.addOwnerUid()
         return obj.toString()
@@ -127,6 +137,7 @@ object SupabaseSyncService {
         obj.addProperty("last_generated", exp.safeLastGenerated)
         obj.addProperty("is_variable_amount", exp.isVariableAmount)
         obj.addProperty("updated_at", exp.updatedAt)
+        obj.addDeletedAt(exp.deletedAt)
         obj.addProperty("owner_phone", ownerPhone)
         obj.addOwnerUid()
         return obj.toString()
@@ -146,12 +157,13 @@ object SupabaseSyncService {
         obj.addProperty("cost_price", p.safeCostPrice.toPlainString())
         obj.addProperty("category", p.safeCategory)
         obj.addProperty("updated_at", p.updatedAt)
+        obj.addDeletedAt(p.deletedAt)
         obj.addProperty("offer_enabled", p.offerEnabled)
         obj.addProperty("offer_buy_qty", p.offerBuyQty)
         obj.addProperty("offer_get_qty", p.offerGetQty)
         obj.addProperty("image_url", p.imageUrl)
         if (includeExtraBarcodes) {
-            obj.addProperty("extra_barcodes", com.google.gson.Gson().toJson(p.extraBarcodes))
+            obj.addProperty("extra_barcodes", Gson().toJson(p.extraBarcodes))
         }
         obj.addProperty("owner_phone", ownerPhone)
         obj.addOwnerUid()
@@ -167,6 +179,7 @@ object SupabaseSyncService {
         obj.addProperty("type", party.type.name)
         obj.addProperty("credit_limit", party.safeCreditLimit.toPlainString())
         obj.addProperty("updated_at", party.updatedAt)
+        obj.addDeletedAt(party.deletedAt)
         obj.addProperty("owner_phone", ownerPhone)
         obj.addOwnerUid()
         return obj.toString()
@@ -180,8 +193,66 @@ object SupabaseSyncService {
         obj.addProperty("amount", pay.amount.toPlainString())
         obj.addProperty("method", pay.method)
         obj.addProperty("notes", pay.notes)
-        if (pay.txId != null) obj.addProperty("tx_id", pay.txId) else obj.add("tx_id", com.google.gson.JsonNull.INSTANCE)
+        if (pay.txId != null) obj.addProperty("tx_id", pay.txId) else obj.add("tx_id", JsonNull.INSTANCE)
         obj.addProperty("updated_at", pay.updatedAt)
+        obj.addDeletedAt(pay.deletedAt)
+        obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
+        return obj.toString()
+    }
+
+    private fun deliveryToJson(d: DeliveryItem, ownerPhone: String): String {
+        val obj = JsonObject()
+        obj.addProperty("id", d.id)
+        obj.addProperty("date", d.date)
+        obj.addProperty("party_id", d.partyId)
+        obj.addProperty("party_name", d.partyName)
+        obj.addProperty("party_phone", d.partyPhone)
+        obj.addProperty("address", d.address)
+        obj.addProperty("driver_name", d.driverName)
+        obj.addProperty("delivery_cost", d.deliveryCost.toPlainString())
+        obj.addProperty("status", d.status)
+        obj.addProperty("notes", d.notes)
+        if (d.transactionId != null) obj.addProperty("transaction_id", d.transactionId) else obj.add("transaction_id", JsonNull.INSTANCE)
+        obj.addProperty("updated_at", d.updatedAt)
+        obj.addDeletedAt(d.deletedAt)
+        obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
+        return obj.toString()
+    }
+
+    private fun deliveryLineItemToJson(
+        deliveryId: String,
+        li: DeliveryLineItem,
+        updatedAt: Long,
+        ownerPhone: String,
+        deletedAt: Long? = null
+    ): String {
+        val obj = JsonObject()
+        obj.addProperty("id", li.id)
+        obj.addProperty("delivery_id", deliveryId)
+        obj.addProperty("product_id", li.productId)
+        obj.addProperty("product_name", li.productName)
+        obj.addProperty("quantity", li.quantity)
+        obj.addProperty("unit", li.unit)
+        obj.addProperty("updated_at", updatedAt)
+        obj.addDeletedAt(deletedAt)
+        obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
+        return obj.toString()
+    }
+
+    private fun auditToJson(entry: AuditEntry, ownerPhone: String): String {
+        val obj = JsonObject()
+        obj.addProperty("id", entry.id)
+        obj.addProperty("timestamp", entry.timestamp)
+        obj.addProperty("user_name", entry.userName)
+        obj.addProperty("user_role", entry.userRole)
+        obj.addProperty("action", entry.action)
+        obj.addProperty("target", entry.target)
+        obj.addProperty("details", entry.details)
+        obj.addProperty("updated_at", entry.updatedAt)
+        obj.addDeletedAt(entry.deletedAt)
         obj.addProperty("owner_phone", ownerPhone)
         obj.addOwnerUid()
         return obj.toString()
@@ -209,118 +280,402 @@ object SupabaseSyncService {
         return obj.toString()
     }
 
+    private fun tombstonePatchJson(id: String, ownerPhone: String, deletedAt: Long): String {
+        val obj = JsonObject()
+        obj.addProperty("id", id)
+        obj.addProperty("owner_phone", ownerPhone)
+        obj.addProperty("updated_at", deletedAt)
+        obj.addProperty("deleted_at", deletedAt)
+        obj.addOwnerUid()
+        return obj.toString()
+    }
+
+    private fun upsertBatch(table: String, jsonItems: List<String>, chunkSize: Int = DeltaMergeHelper.DEFAULT_BATCH_SIZE): Boolean {
+        if (jsonItems.isEmpty()) return true
+        val chunks = DeltaMergeHelper.buildBatchJsonArrays(jsonItems, chunkSize)
+        var allOk = true
+        for (chunkJson in chunks) {
+            if (!SupabaseClient.upsertRowsBatch(table, chunkJson)) {
+                allOk = false
+                android.util.Log.e("SyncService", "upsertBatch($table) failed: ${SupabaseClient.lastError}")
+            }
+        }
+        return allOk
+    }
+
     // ── Transactions ──────────────────────────────────────────────
     fun upsertTransaction(tx: TxItem) = scope.launch {
         val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
         var ok = SupabaseClient.upsertRow("transactions", txToJson(tx, op))
         if (!ok && SupabaseClient.lastError.contains("tax_percent")) {
             ok = SupabaseClient.upsertRow("transactions", txToJson(tx, op, includeTaxPercent = false))
         }
-        if (!ok) recordFailure("upsertTransaction", tx.id)
-        tx.safeLineItems.forEach { li ->
-            val liOk = SupabaseClient.upsertRow("transaction_line_items", lineItemToJson(tx.id, li, tx.updatedAt, op))
-            if (!liOk) recordFailure("upsertLineItem", "${tx.id}_${li.productId}")
+        if (!ok) {
+            recordFailure("upsertTransaction", tx.id)
+            return@launch
+        }
+        val liItems = tx.safeLineItems.map { li -> lineItemToJson(tx.id, li, tx.updatedAt, op, tx.deletedAt) }
+        val liOk = upsertBatch("transaction_line_items", liItems)
+        if (liOk) {
+            LocalDatabaseManager.markSynced(TransactionStore.TABLE_NAME, tx.id, tx.updatedAt)
+        } else {
+            recordFailure("upsertLineItems", tx.id)
         }
     }
 
-    fun deleteTransaction(id: String) = scope.launch {
-        SupabaseClient.deleteByColumn("transaction_line_items", "tx_id", id)
-        SupabaseClient.deleteRow("transactions", id)
+    fun deleteTransaction(
+        id: String,
+        deletedAt: Long = System.currentTimeMillis(),
+        lineItems: List<TxLineItem> = emptyList()
+    ) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("transactions", tombstonePatchJson(id, op, deletedAt))
+        val liPatches = lineItems.map { li -> tombstonePatchJson("${id}_${li.productId}", op, deletedAt) }
+        if (liPatches.isNotEmpty()) upsertBatch("transaction_line_items", liPatches)
+        if (ok) LocalDatabaseManager.markSynced(TransactionStore.TABLE_NAME, id, deletedAt)
     }
 
     // ── Expenses ──────────────────────────────────────────────────
     fun upsertExpense(exp: ExpItem) = scope.launch {
-        val ok = SupabaseClient.upsertRow("expenses", expenseToJson(exp, CurrentUser.ownerPhone))
-        if (!ok) recordFailure("upsertExpense", exp.id)
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("expenses", expenseToJson(exp, op))
+        if (ok) LocalDatabaseManager.markSynced(ExpenseStore.TABLE_NAME, exp.id, exp.updatedAt)
+        else recordFailure("upsertExpense", exp.id)
     }
 
-    fun deleteExpense(id: String) = scope.launch { SupabaseClient.deleteRow("expenses", id) }
+    fun deleteExpense(id: String, deletedAt: Long = System.currentTimeMillis()) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("expenses", tombstonePatchJson(id, op, deletedAt))
+        if (ok) LocalDatabaseManager.markSynced(ExpenseStore.TABLE_NAME, id, deletedAt)
+    }
 
     // ── Deliveries ─────────────────────────────────────────────────
-    private fun deliveryToJson(d: DeliveryItem, ownerPhone: String): String {
-        val obj = JsonObject()
-        obj.addProperty("id", d.id)
-        obj.addProperty("date", d.date)
-        obj.addProperty("party_id", d.partyId)
-        obj.addProperty("party_name", d.partyName)
-        obj.addProperty("party_phone", d.partyPhone)
-        obj.addProperty("address", d.address)
-        obj.addProperty("driver_name", d.driverName)
-        obj.addProperty("delivery_cost", d.deliveryCost.toPlainString())
-        obj.addProperty("status", d.status)
-        obj.addProperty("notes", d.notes)
-        if (d.transactionId != null) obj.addProperty("transaction_id", d.transactionId) else obj.add("transaction_id", com.google.gson.JsonNull.INSTANCE)
-        obj.addProperty("updated_at", d.updatedAt)
-        obj.addProperty("owner_phone", ownerPhone)
-        obj.addOwnerUid()
-        return obj.toString()
-    }
-
-    private fun deliveryLineItemToJson(deliveryId: String, li: DeliveryLineItem, updatedAt: Long, ownerPhone: String): String {
-        val obj = JsonObject()
-        obj.addProperty("id", li.id)
-        obj.addProperty("delivery_id", deliveryId)
-        obj.addProperty("product_id", li.productId)
-        obj.addProperty("product_name", li.productName)
-        obj.addProperty("quantity", li.quantity)
-        obj.addProperty("unit", li.unit)
-        obj.addProperty("updated_at", updatedAt)
-        obj.addProperty("owner_phone", ownerPhone)
-        obj.addOwnerUid()
-        return obj.toString()
-    }
-
     fun upsertDelivery(d: DeliveryItem) = scope.launch {
         val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
         val ok = SupabaseClient.upsertRow("deliveries", deliveryToJson(d, op))
-        if (!ok) recordFailure("upsertDelivery", d.id)
-        d.safeItems.forEach { li ->
-            val liOk = SupabaseClient.upsertRow("delivery_line_items", deliveryLineItemToJson(d.id, li, d.updatedAt, op))
-            if (!liOk) recordFailure("upsertDeliveryLineItem", "${d.id}_${li.productId}")
+        if (!ok) {
+            recordFailure("upsertDelivery", d.id)
+            return@launch
+        }
+        val liItems = d.safeItems.map { li -> deliveryLineItemToJson(d.id, li, d.updatedAt, op, d.deletedAt) }
+        val liOk = upsertBatch("delivery_line_items", liItems)
+        if (liOk) {
+            LocalDatabaseManager.markSynced(DeliveryStore.TABLE_NAME, d.id, d.updatedAt)
+        } else {
+            recordFailure("upsertDeliveryLineItems", d.id)
         }
     }
 
-    fun deleteDelivery(id: String) = scope.launch {
-        SupabaseClient.deleteByColumn("delivery_line_items", "delivery_id", id)
-        SupabaseClient.deleteRow("deliveries", id)
+    fun deleteDelivery(
+        id: String,
+        deletedAt: Long = System.currentTimeMillis(),
+        items: List<DeliveryLineItem> = emptyList()
+    ) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("deliveries", tombstonePatchJson(id, op, deletedAt))
+        val liPatches = items.map { li -> tombstonePatchJson(li.id, op, deletedAt) }
+        if (liPatches.isNotEmpty()) upsertBatch("delivery_line_items", liPatches)
+        if (ok) LocalDatabaseManager.markSynced(DeliveryStore.TABLE_NAME, id, deletedAt)
     }
 
-    /** Push all deliveries synchronously (call from a coroutine) */
-    suspend fun pushAllDeliveries(deliveries: List<DeliveryItem>, ownerPhone: String) {
-        for (d in deliveries) {
-            try {
-                SupabaseClient.upsertRow("deliveries", deliveryToJson(d, ownerPhone))
-                d.safeItems.forEach { li ->
-                    SupabaseClient.upsertRow("delivery_line_items", deliveryLineItemToJson(d.id, li, d.updatedAt, ownerPhone))
+    // ── Products ──────────────────────────────────────────────────
+    fun upsertProduct(p: ProductItem) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        var ok = SupabaseClient.upsertRow("products", productToJson(p, op))
+        if (!ok && SupabaseClient.lastError.contains("extra_barcodes")) {
+            ok = SupabaseClient.upsertRow("products", productToJson(p, op, includeExtraBarcodes = false))
+        }
+        if (!ok) {
+            recordFailure("upsertProduct", p.id)
+            return@launch
+        }
+        LocalDatabaseManager.markSynced(InventoryStore.TABLE_NAME, p.id, p.updatedAt)
+
+        if (!p.imagePath.isNullOrBlank() && p.deletedAt == null) {
+            val url = uploadProductImage(p.id, p.imagePath)
+            if (url != null && url != p.imageUrl) {
+                val patch = JsonObject()
+                patch.addProperty("id", p.id)
+                patch.addProperty("image_url", url)
+                patch.addProperty("owner_phone", op)
+                patch.addProperty("updated_at", p.updatedAt)
+                patch.addOwnerUid()
+                SupabaseClient.upsertRow("products", patch.toString())
+            }
+        } else if (!p.imageUrl.isNullOrBlank() && p.deletedAt == null) {
+            try { SupabaseClient.deleteFile("product-images", storageImagePath(p.id)) } catch (_: Exception) {}
+            val patch = JsonObject()
+            patch.addProperty("id", p.id)
+            patch.addProperty("image_url", "")
+            patch.addProperty("owner_phone", op)
+            patch.addProperty("updated_at", p.updatedAt)
+            patch.addOwnerUid()
+            SupabaseClient.upsertRow("products", patch.toString())
+        }
+    }
+
+    private suspend fun uploadProductImage(productId: String, localPath: String): String? {
+        if (localPath.isBlank()) return null
+        val file = java.io.File(localPath)
+        if (!file.exists()) return null
+        return try {
+            val bytes = file.readBytes()
+            SupabaseClient.uploadFile("product-images", storageImagePath(productId), bytes)
+        } catch (e: Exception) {
+            android.util.Log.e("SyncService", "uploadProductImage failed for $productId", e)
+            null
+        }
+    }
+
+    fun deleteProduct(id: String, deletedAt: Long = System.currentTimeMillis()) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        try { SupabaseClient.deleteFile("product-images", storageImagePath(id)) } catch (_: Exception) {}
+        val ok = SupabaseClient.upsertRow("products", tombstonePatchJson(id, op, deletedAt))
+        if (ok) LocalDatabaseManager.markSynced(InventoryStore.TABLE_NAME, id, deletedAt)
+    }
+
+    // ── Batch push helpers ────────────────────────────────────────
+    suspend fun pushAllProducts(products: List<ProductItem>, ownerPhone: String): Boolean {
+        if (products.isEmpty()) return true
+        val jsonList = products.map { productToJson(it, ownerPhone) }
+        var ok = upsertBatch("products", jsonList)
+        if (!ok && SupabaseClient.lastError.contains("extra_barcodes")) {
+            ok = upsertBatch("products", products.map { productToJson(it, ownerPhone, includeExtraBarcodes = false) })
+        }
+        // Best-effort image uploads for active products with local paths
+        for (p in products) {
+            if (p.deletedAt == null && !p.imagePath.isNullOrBlank() && p.imageUrl.isBlank()) {
+                val url = uploadProductImage(p.id, p.imagePath)
+                if (url != null) {
+                    val patch = JsonObject()
+                    patch.addProperty("id", p.id)
+                    patch.addProperty("image_url", url)
+                    patch.addProperty("owner_phone", ownerPhone)
+                    patch.addProperty("updated_at", p.updatedAt)
+                    patch.addOwnerUid()
+                    SupabaseClient.upsertRow("products", patch.toString())
                 }
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllDeliveries exception for id=${d.id}", e)
             }
         }
+        return ok
     }
 
-    fun fetchAllDeliveries(ownerPhone: String = ""): List<DeliveryItem>? {
+    suspend fun pushAllTransactions(transactions: List<TxItem>, ownerPhone: String): Boolean {
+        if (transactions.isEmpty()) return true
+        var ok = upsertBatch("transactions", transactions.map { txToJson(it, ownerPhone) })
+        if (!ok && SupabaseClient.lastError.contains("tax_percent")) {
+            ok = upsertBatch("transactions", transactions.map { txToJson(it, ownerPhone, includeTaxPercent = false) })
+        }
+        val liJsons = transactions.flatMap { tx ->
+            tx.safeLineItems.map { li -> lineItemToJson(tx.id, li, tx.updatedAt, ownerPhone, tx.deletedAt) }
+        }
+        val liOk = upsertBatch("transaction_line_items", liJsons)
+        return ok && liOk
+    }
+
+    suspend fun pushAllExpenses(expenses: List<ExpItem>, ownerPhone: String): Boolean =
+        upsertBatch("expenses", expenses.map { expenseToJson(it, ownerPhone) })
+
+    suspend fun pushAllParties(parties: List<Party>, ownerPhone: String): Boolean =
+        upsertBatch("parties", parties.map { partyToJson(it, ownerPhone) })
+
+    suspend fun pushAllPayments(payments: List<PaymentRecord>, ownerPhone: String): Boolean =
+        upsertBatch("payments", payments.map { paymentToJson(it, ownerPhone) })
+
+    suspend fun pushAllDeliveries(deliveries: List<DeliveryItem>, ownerPhone: String): Boolean {
+        if (deliveries.isEmpty()) return true
+        val ok = upsertBatch("deliveries", deliveries.map { deliveryToJson(it, ownerPhone) })
+        val liJsons = deliveries.flatMap { d ->
+            d.safeItems.map { li -> deliveryLineItemToJson(d.id, li, d.updatedAt, ownerPhone, d.deletedAt) }
+        }
+        val liOk = upsertBatch("delivery_line_items", liJsons)
+        return ok && liOk
+    }
+
+    suspend fun pushAllAuditEntries(entries: List<AuditEntry>, ownerPhone: String): Boolean =
+        upsertBatch("audit_log", entries.map { auditToJson(it, ownerPhone) })
+
+    suspend fun pushAllUsers(users: List<UserAccount>, ownerPhone: String): Boolean =
+        upsertBatch("users", users.map { userToJson(it) })
+
+    // ── Parties ───────────────────────────────────────────────────
+    fun upsertParty(party: Party) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("parties", partyToJson(party, op))
+        if (ok) LocalDatabaseManager.markSynced(PartyStore.TABLE_NAME, party.id, party.updatedAt)
+        else recordFailure("upsertParty", party.id)
+    }
+
+    fun deleteParty(id: String, deletedAt: Long = System.currentTimeMillis()) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("parties", tombstonePatchJson(id, op, deletedAt))
+        if (ok) LocalDatabaseManager.markSynced(PartyStore.TABLE_NAME, id, deletedAt)
+    }
+
+    // ── Payments ──────────────────────────────────────────────────
+    fun upsertPayment(pay: PaymentRecord) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("payments", paymentToJson(pay, op))
+        if (ok) LocalDatabaseManager.markSynced(PaymentStore.TABLE_NAME, pay.id, pay.updatedAt)
+        else recordFailure("upsertPayment", pay.id)
+    }
+
+    fun deletePayment(id: String, deletedAt: Long = System.currentTimeMillis()) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("payments", tombstonePatchJson(id, op, deletedAt))
+        if (ok) LocalDatabaseManager.markSynced(PaymentStore.TABLE_NAME, id, deletedAt)
+    }
+
+    // ── Audit Log ────────────────────────────────────────────────
+    fun upsertAuditEntry(entry: AuditEntry) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("audit_log", auditToJson(entry, op))
+        if (ok) LocalDatabaseManager.markSynced(AuditLogStore.TABLE_NAME, entry.id, entry.updatedAt)
+    }
+
+    // ── Settings Sync (public.shop_settings) ──────────────────────
+    fun pushSettings(settings: Map<String, Any>, ownerPhone: String = "") = scope.launch {
+        pushSettingsBlocking(settings, ownerPhone)
+    }
+
+    fun pushSettingsBlocking(settings: Map<String, Any>, ownerPhone: String = ""): Boolean {
+        val uid = AuthSessionManager.tenantUid
+        if (uid.isBlank() || !SupabaseClient.isConfigured()) return false
+        val obj = JsonObject()
+        obj.addProperty("owner_uid", uid)
+        obj.addProperty("owner_phone", ownerPhone.ifBlank { CurrentUser.ownerPhone })
+        obj.add("data", snakeGson.toJsonTree(settings))
+        obj.addProperty("updated_at", System.currentTimeMillis())
+        return SupabaseClient.upsertRow("shop_settings", obj.toString())
+    }
+
+    fun fetchSettings(ownerPhone: String = ""): Map<String, Any>? {
+        if (!SupabaseClient.isConfigured()) return null
+        return try {
+            val json = SupabaseClient.fetchRows("shop_settings") ?: return null
+            if (json.isEmpty()) return null
+            val arr = JsonParser.parseString(json).asJsonArray
+            if (arr.size() == 0) return null
+            val dataEl = arr[0].asJsonObject.get("data")
+            if (dataEl == null || dataEl.isJsonNull) return null
+            val type = object : TypeToken<Map<String, Any>>() {}.type
+            snakeGson.fromJson<Map<String, Any>>(dataEl.toString(), type)
+        } catch (e: Exception) {
+            android.util.Log.e("SyncService", "fetchSettings failed: ${e.message}")
+            null
+        }
+    }
+
+    // ── Users ─────────────────────────────────────────────────────
+    fun upsertUserDirect(user: UserAccount) = scope.launch {
+        val ok = SupabaseClient.upsertRow("users", userToJson(user))
+        if (!ok) SupabaseClient.upsertRow("users", userToJsonMinimal(user))
+    }
+
+    fun upsertUser(user: UserAccount) = scope.launch {
+        if (!CurrentUser.canManageUsers) return@launch
+        val ok = SupabaseClient.upsertRow("users", userToJson(user))
+        if (!ok) SupabaseClient.upsertRow("users", userToJsonMinimal(user))
+    }
+
+    fun deleteUser(id: String) = scope.launch {
+        if (!CurrentUser.canManageUsers) return@launch
+        SupabaseClient.deleteRow("users", id)
+    }
+
+    fun wipeAllDataExceptUsers() = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        listOf("transactions", "transaction_line_items", "expenses", "products", "parties", "payments", "deliveries", "delivery_line_items", "audit_log").forEach {
+            SupabaseClient.deleteAll(it, op)
+        }
+    }
+
+    fun fetchAllUsersBlocking(ownerPhone: String = ""): List<UserAccount>? {
         val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
         return try {
-            val json = SupabaseClient.fetchRows("deliveries", filter)
-            if (json == null) {
-                android.util.Log.e("SyncService", "fetchAllDeliveries: fetchRows returned null")
-                return null
-            }
+            val json = SupabaseClient.fetchRows("users", filter) ?: return null
             if (json.isEmpty()) return emptyList()
+            val type = object : TypeToken<List<UserAccount>>() {}.type
+            snakeGson.fromJson<List<UserAccount>>(json, type) ?: emptyList()
+        } catch (_: Exception) { null }
+    }
 
+    fun fetchUserByPhoneBlocking(phone: String): UserAccount? {
+        return try {
+            val json = SupabaseClient.fetchRows("users", mapOf("phone" to phone)) ?: return null
+            if (json.isEmpty()) return null
+            val type = object : TypeToken<List<UserAccount>>() {}.type
+            val list: List<UserAccount> = snakeGson.fromJson(json, type) ?: emptyList()
+            list.firstOrNull()
+        } catch (_: Exception) { null }
+    }
+
+    // ── Fetch (delta pull from individual tables) ─────────────────
+    private fun safeBD(value: Any?): BigDecimal {
+        if (value == null) return BigDecimal.ZERO
+        return try { BigDecimal(value.toString()) } catch (_: Exception) { BigDecimal.ZERO }
+    }
+
+    fun fetchAllAuditEntries(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<AuditEntry>? {
+        val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
+        return try {
+            val json = SupabaseClient.fetchRowsSince("audit_log", filter, sinceUpdatedAt) ?: return null
+            if (json.isEmpty()) return emptyList()
             val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
                 json, object : TypeToken<List<Map<String, Any?>>>() {}.type
             ) ?: emptyList()
+            rawList.mapNotNull { raw ->
+                try {
+                    AuditEntry(
+                        id = raw["id"]?.toString() ?: return@mapNotNull null,
+                        timestamp = raw["timestamp"]?.toString() ?: "",
+                        userName = raw["user_name"]?.toString() ?: "",
+                        userRole = raw["user_role"]?.toString() ?: "",
+                        action = raw["action"]?.toString() ?: "",
+                        target = raw["target"]?.toString() ?: "",
+                        details = raw["details"]?.toString() ?: "",
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
+                    )
+                } catch (_: Exception) { null }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("SyncService", "fetchAllAuditEntries FAILED", e)
+            null
+        }
+    }
 
-            // Fetch line items
+    fun fetchAllDeliveries(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<DeliveryItem>? {
+        val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
+        return try {
+            val json = SupabaseClient.fetchRowsSince("deliveries", filter, sinceUpdatedAt) ?: return null
+            if (json.isEmpty()) return emptyList()
+            val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
+                json, object : TypeToken<List<Map<String, Any?>>>() {}.type
+            ) ?: emptyList()
             val liJson = SupabaseClient.fetchRows("delivery_line_items", filter)
-            val allLineItems: List<Map<String, Any?>> = if (liJson != null && liJson.isNotEmpty()) {
+            val allLineItems: List<Map<String, Any?>> = if (!liJson.isNullOrEmpty()) {
                 snakeGson.fromJson(liJson, object : TypeToken<List<Map<String, Any?>>>() {}.type) ?: emptyList()
             } else emptyList()
-            val lineItemsByDelivery = allLineItems.groupBy { it["delivery_id"]?.toString() ?: "" }
+            val lineItemsByDelivery = allLineItems
+                .filter { it["deleted_at"] == null }
+                .groupBy { it["delivery_id"]?.toString() ?: "" }
 
-            val list = rawList.mapNotNull { raw ->
+            rawList.mapNotNull { raw ->
                 try {
                     val id = raw["id"]?.toString() ?: return@mapNotNull null
                     val items = lineItemsByDelivery[id]?.mapNotNull { li ->
@@ -348,356 +703,25 @@ object SupabaseSyncService {
                         notes = raw["notes"]?.toString() ?: "",
                         transactionId = raw["transaction_id"]?.toString(),
                         items = items,
-                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
                     )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllDeliveries: skip bad row id=${raw["id"]}", e)
-                    null
-                }
+                } catch (_: Exception) { null }
             }
-            android.util.Log.d("SyncService", "fetchAllDeliveries: parsed ${list.size} deliveries")
-            list
         } catch (e: Exception) {
             android.util.Log.e("SyncService", "fetchAllDeliveries FAILED", e)
             null
         }
     }
 
-    // ── Products ──────────────────────────────────────────────────
-    fun upsertProduct(p: ProductItem) = scope.launch {
-        val op = CurrentUser.ownerPhone
-        var ok = SupabaseClient.upsertRow("products", productToJson(p, op))
-        if (!ok && SupabaseClient.lastError.contains("extra_barcodes")) {
-            // Column doesn't exist yet — retry without it
-            ok = SupabaseClient.upsertRow("products", productToJson(p, op, includeExtraBarcodes = false))
-        }
-        if (!ok) recordFailure("upsertProduct", p.id)
-        else android.util.Log.d("SyncService", "upsertProduct OK for id=${p.id}, stock=${p.stock}")
-
-        // Upload image to Storage if local path exists, or delete if removed
-        if (!p.imagePath.isNullOrBlank()) {
-            val url = uploadProductImage(p.id, p.imagePath)
-            if (url != null && url != p.imageUrl) {
-                val patch = com.google.gson.JsonObject()
-                patch.addProperty("id", p.id)
-                patch.addProperty("image_url", url)
-                patch.addProperty("owner_phone", op)
-                patch.addOwnerUid()
-                SupabaseClient.upsertRow("products", patch.toString())
-            }
-        } else if (!p.imageUrl.isNullOrBlank()) {
-            // Image deleted locally — remove from Storage
-            try { SupabaseClient.deleteFile("product-images", storageImagePath(p.id)) } catch (_: Exception) {}
-            val patch = com.google.gson.JsonObject()
-            patch.addProperty("id", p.id)
-            patch.addProperty("image_url", "")
-            patch.addProperty("owner_phone", op)
-            patch.addOwnerUid()
-            SupabaseClient.upsertRow("products", patch.toString())
-        }
-    }
-
-    /** Upload product image to Storage and return public URL */
-    private suspend fun uploadProductImage(productId: String, localPath: String): String? {
-        if (localPath.isBlank()) return null
-        val file = java.io.File(localPath)
-        if (!file.exists()) return null
-        return try {
-            val bytes = file.readBytes()
-            SupabaseClient.uploadFile("product-images", storageImagePath(productId), bytes)
-        } catch (e: Exception) {
-            android.util.Log.e("SyncService", "uploadProductImage failed for $productId", e)
-            null
-        }
-    }
-
-    /** Push all products synchronously (call from a coroutine) */
-    suspend fun pushAllProducts(products: List<ProductItem>, ownerPhone: String) {
-        var skipExtraBarcodes = false
-        for (p in products) {
-            try {
-                var ok = SupabaseClient.upsertRow("products", productToJson(p, ownerPhone, !skipExtraBarcodes))
-                if (!ok && !skipExtraBarcodes && SupabaseClient.lastError.contains("extra_barcodes")) {
-                    skipExtraBarcodes = true
-                    ok = SupabaseClient.upsertRow("products", productToJson(p, ownerPhone, includeExtraBarcodes = false))
-                }
-                if (!ok) android.util.Log.e("SyncService", "pushAllProducts FAILED for id=${p.id}")
-
-                // Upload image to Storage if local path exists
-                if (!p.imagePath.isNullOrBlank()) {
-                    val url = uploadProductImage(p.id, p.imagePath)
-                    if (url != null && url != p.imageUrl) {
-                        val patch = com.google.gson.JsonObject()
-                        patch.addProperty("id", p.id)
-                        patch.addProperty("image_url", url)
-                        patch.addProperty("owner_phone", ownerPhone)
-                        patch.addOwnerUid()
-                        SupabaseClient.upsertRow("products", patch.toString())
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllProducts exception for id=${p.id}", e)
-            }
-        }
-    }
-
-    fun deleteProduct(id: String) = scope.launch { SupabaseClient.deleteRow("products", id) }
-
-    /** Push all transactions synchronously (call from a coroutine) */
-    suspend fun pushAllTransactions(transactions: List<TxItem>, ownerPhone: String) {
-        var skipTaxPercent = false
-        for (tx in transactions) {
-            try {
-                var ok = SupabaseClient.upsertRow("transactions", txToJson(tx, ownerPhone, !skipTaxPercent))
-                if (!ok && !skipTaxPercent && SupabaseClient.lastError.contains("tax_percent")) {
-                    skipTaxPercent = true
-                    ok = SupabaseClient.upsertRow("transactions", txToJson(tx, ownerPhone, includeTaxPercent = false))
-                }
-                if (!ok) android.util.Log.e("SyncService", "pushAllTransactions FAILED for id=${tx.id}")
-                tx.safeLineItems.forEach { li ->
-                    SupabaseClient.upsertRow("transaction_line_items", lineItemToJson(tx.id, li, tx.updatedAt, ownerPhone))
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllTransactions exception for id=${tx.id}", e)
-            }
-        }
-    }
-
-    /** Push all expenses synchronously (call from a coroutine) */
-    suspend fun pushAllExpenses(expenses: List<ExpItem>, ownerPhone: String) {
-        for (exp in expenses) {
-            try {
-                SupabaseClient.upsertRow("expenses", expenseToJson(exp, ownerPhone))
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllExpenses exception for id=${exp.id}", e)
-            }
-        }
-    }
-
-    /** Push all parties synchronously (call from a coroutine) */
-    suspend fun pushAllParties(parties: List<Party>, ownerPhone: String) {
-        for (party in parties) {
-            try {
-                SupabaseClient.upsertRow("parties", partyToJson(party, ownerPhone))
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllParties exception for id=${party.id}", e)
-            }
-        }
-    }
-
-    /** Push all payments synchronously (call from a coroutine) */
-    suspend fun pushAllPayments(payments: List<PaymentRecord>, ownerPhone: String) {
-        for (pay in payments) {
-            try {
-                SupabaseClient.upsertRow("payments", paymentToJson(pay, ownerPhone))
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllPayments exception for id=${pay.id}", e)
-            }
-        }
-    }
-
-    /** Push all users synchronously (call from a coroutine) */
-    suspend fun pushAllUsers(users: List<UserAccount>, ownerPhone: String) {
-        for (user in users) {
-            try {
-                SupabaseClient.upsertRow("users", userToJson(user))
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllUsers exception for id=${user.id}", e)
-            }
-        }
-    }
-
-    // ── Parties ───────────────────────────────────────────────────
-    fun upsertParty(party: Party) = scope.launch {
-        val ok = SupabaseClient.upsertRow("parties", partyToJson(party, CurrentUser.ownerPhone))
-        if (!ok) recordFailure("upsertParty", party.id)
-    }
-
-    fun deleteParty(id: String) = scope.launch { SupabaseClient.deleteRow("parties", id) }
-
-    // ── Payments ──────────────────────────────────────────────────
-    fun upsertPayment(pay: PaymentRecord) = scope.launch {
-        val ok = SupabaseClient.upsertRow("payments", paymentToJson(pay, CurrentUser.ownerPhone))
-        if (!ok) recordFailure("upsertPayment", pay.id)
-    }
-
-    fun deletePayment(id: String) = scope.launch { SupabaseClient.deleteRow("payments", id) }
-
-    // ── Audit Log ────────────────────────────────────────────────
-    fun upsertAuditEntry(entry: com.cigshop.accounting.core.data.AuditEntry) = scope.launch {
-        val obj = JsonObject()
-        obj.addProperty("id", entry.id)
-        obj.addProperty("timestamp", entry.timestamp)
-        obj.addProperty("user_name", entry.userName)
-        obj.addProperty("user_role", entry.userRole)
-        obj.addProperty("action", entry.action)
-        obj.addProperty("target", entry.target)
-        obj.addProperty("details", entry.details)
-        obj.addProperty("updated_at", System.currentTimeMillis())
-        obj.addProperty("owner_phone", CurrentUser.ownerPhone)
-        obj.addOwnerUid()
-        SupabaseClient.upsertRow("audit_log", obj.toString())
-    }
-
-    /** Push all audit entries synchronously */
-    suspend fun pushAllAuditEntries(entries: List<com.cigshop.accounting.core.data.AuditEntry>, ownerPhone: String) {
-        for (entry in entries) {
-            try {
-                val obj = JsonObject()
-                obj.addProperty("id", entry.id)
-                obj.addProperty("timestamp", entry.timestamp)
-                obj.addProperty("user_name", entry.userName)
-                obj.addProperty("user_role", entry.userRole)
-                obj.addProperty("action", entry.action)
-                obj.addProperty("target", entry.target)
-                obj.addProperty("details", entry.details)
-                obj.addProperty("updated_at", System.currentTimeMillis())
-                obj.addProperty("owner_phone", ownerPhone)
-                obj.addOwnerUid()
-                SupabaseClient.upsertRow("audit_log", obj.toString())
-            } catch (e: Exception) {
-                android.util.Log.e("SyncService", "pushAllAuditEntries exception for id=${entry.id}", e)
-            }
-        }
-    }
-
-    fun fetchAllAuditEntries(ownerPhone: String = ""): List<com.cigshop.accounting.core.data.AuditEntry>? {
+    fun fetchAllTransactions(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<TxItem>? {
         val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
         return try {
-            val json = SupabaseClient.fetchRows("audit_log", filter) ?: return null
+            val json = SupabaseClient.fetchRowsSince("transactions", filter, sinceUpdatedAt) ?: return null
             if (json.isEmpty()) return emptyList()
-
             val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
                 json, object : TypeToken<List<Map<String, Any?>>>() {}.type
             ) ?: emptyList()
-
-            rawList.mapNotNull { raw ->
-                try {
-                    com.cigshop.accounting.core.data.AuditEntry(
-                        id = raw["id"]?.toString() ?: return@mapNotNull null,
-                        timestamp = raw["timestamp"]?.toString() ?: "",
-                        userName = raw["user_name"]?.toString() ?: "",
-                        userRole = raw["user_role"]?.toString() ?: "",
-                        action = raw["action"]?.toString() ?: "",
-                        target = raw["target"]?.toString() ?: "",
-                        details = raw["details"]?.toString() ?: ""
-                    )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllAuditEntries: skip bad row id=${raw["id"]}", e)
-                    null
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("SyncService", "fetchAllAuditEntries FAILED", e)
-            null
-        }
-    }
-
-    // ── Settings Sync ─────────────────────────────────────────────
-    fun pushSettings(settings: Map<String, Any>, ownerPhone: String = "") = scope.launch {
-        val syncId = if (ownerPhone.isNotBlank()) "cigshop_settings_$ownerPhone" else "cigshop_settings"
-        val json = snakeGson.toJson(settings)
-        SupabaseClient.upsertSync(syncId, json)
-    }
-
-    fun fetchSettings(ownerPhone: String = ""): Map<String, Any>? {
-        val syncId = if (ownerPhone.isNotBlank()) "cigshop_settings_$ownerPhone" else "cigshop_settings"
-        return try {
-            val json = SupabaseClient.fetchSync(syncId) ?: return null
-            val type = object : TypeToken<Map<String, Any>>() {}.type
-            snakeGson.fromJson<Map<String, Any>>(json, type)
-        } catch (_: Exception) { null }
-    }
-
-    // ── Users ─────────────────────────────────────────────────────
-    /** Push user to Supabase — bypasses permission check (used at registration). */
-    fun upsertUserDirect(user: UserAccount) = scope.launch {
-        // Try with owner_phone first; fall back to minimal if column doesn't exist yet
-        val ok = SupabaseClient.upsertRow("users", userToJson(user))
-        if (!ok) {
-            android.util.Log.w("SyncService", "upsertUser: retrying without owner_phone")
-            SupabaseClient.upsertRow("users", userToJsonMinimal(user))
-        }
-    }
-
-    fun upsertUser(user: UserAccount) = scope.launch {
-        if (!CurrentUser.canManageUsers) return@launch
-        val ok = SupabaseClient.upsertRow("users", userToJson(user))
-        if (!ok) SupabaseClient.upsertRow("users", userToJsonMinimal(user))
-    }
-
-    fun deleteUser(id: String) = scope.launch {
-        if (!CurrentUser.canManageUsers) return@launch
-        SupabaseClient.deleteRow("users", id)
-    }
-
-    /**
-     * Wipe all non-user data from Supabase (call after clearing demo data locally).
-     */
-    fun wipeAllDataExceptUsers() = scope.launch {
-        val op = CurrentUser.ownerPhone
-        listOf("transactions", "transaction_line_items", "expenses", "products", "parties", "payments", "deliveries", "delivery_line_items", "audit_log").forEach {
-            SupabaseClient.deleteAll(it, op)
-        }
-    }
-
-    /**
-     * Fetch all users from Supabase. Blocking call — must run on background thread.
-     * Returns null on network error (no internet).
-     * Returns empty list if Supabase is reachable but no users exist.
-     * Returns list of users on success.
-     */
-    fun fetchAllUsersBlocking(ownerPhone: String = ""): List<UserAccount>? {
-        val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
-        return try {
-            val json = SupabaseClient.fetchRows("users", filter) ?: return null
-            if (json.isEmpty()) return emptyList()
-            val type = object : TypeToken<List<UserAccount>>() {}.type
-            snakeGson.fromJson<List<UserAccount>>(json, type) ?: emptyList()
-        } catch (_: Exception) { null }
-    }
-
-    /** جلب مستخدم من Supabase بواسطة رقم الهاتف (للمستخدمين الفرعيين على جهاز جديد) */
-    fun fetchUserByPhoneBlocking(phone: String): UserAccount? {
-        return try {
-            val json = SupabaseClient.fetchRows("users", mapOf("phone" to phone)) ?: return null
-            if (json.isEmpty()) return null
-            val type = object : TypeToken<List<UserAccount>>() {}.type
-            val list: List<UserAccount> = snakeGson.fromJson(json, type) ?: emptyList()
-            list.firstOrNull()
-        } catch (_: Exception) { null }
-    }
-
-    // ── Fetch (pull from individual tables) ───────────────────────
-
-    /** Safe BigDecimal parser — handles null, strings, numbers */
-    private fun safeBD(value: Any?): java.math.BigDecimal {
-        if (value == null) return java.math.BigDecimal.ZERO
-        return try {
-            java.math.BigDecimal(value.toString())
-        } catch (_: Exception) {
-            java.math.BigDecimal.ZERO
-        }
-    }
-
-    fun fetchAllTransactions(ownerPhone: String = ""): List<TxItem>? {
-        val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
-        return try {
-            val json = SupabaseClient.fetchRows("transactions", filter)
-            if (json == null) {
-                android.util.Log.e("SyncService", "fetchAllTransactions: fetchRows returned null (HTTP error or network)")
-                return null
-            }
-            if (json.isEmpty()) {
-                android.util.Log.w("SyncService", "fetchAllTransactions: table empty (check RLS policies)")
-                return emptyList()
-            }
-
-            // Defensive Map-based parsing — resilient to type mismatches and missing fields
-            val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
-                json, object : TypeToken<List<Map<String, Any?>>>() {}.type
-            ) ?: emptyList()
-            android.util.Log.d("SyncService", "fetchAllTransactions: ${rawList.size} raw rows")
 
             val txList = rawList.mapNotNull { raw ->
                 try {
@@ -727,21 +751,21 @@ object SupabaseSyncService {
                         updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
                         discountType = raw["discount_type"]?.toString() ?: "",
                         discountValue = safeBD(raw["discount_value"]),
-                        taxPercent = safeBD(raw["tax_percent"])
+                        taxPercent = safeBD(raw["tax_percent"]),
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
                     )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllTransactions: skip bad row id=${raw["id"]}", e)
-                    null
-                }
+                } catch (_: Exception) { null }
             }
-            android.util.Log.d("SyncService", "fetchAllTransactions: ${txList.size} TxItems constructed")
 
-            // Fetch line items and attach to transactions
+            if (txList.isEmpty()) return emptyList()
             val liJson = SupabaseClient.fetchRows("transaction_line_items", filter)
-            if (liJson != null && liJson.isNotEmpty()) {
-                val rawLiList: List<Map<String, Any>> = snakeGson.fromJson(liJson, object : TypeToken<List<Map<String, Any>>>() {}.type) ?: emptyList()
+            if (!liJson.isNullOrEmpty()) {
+                val rawLiList: List<Map<String, Any?>> = snakeGson.fromJson(
+                    liJson, object : TypeToken<List<Map<String, Any?>>>() {}.type
+                ) ?: emptyList()
                 val lineItemsByTx = mutableMapOf<String, MutableList<TxLineItem>>()
                 for (raw in rawLiList) {
+                    if (raw["deleted_at"] != null) continue
                     val txId = raw["tx_id"]?.toString() ?: continue
                     val li = TxLineItem(
                         productId = raw["product_id"]?.toString() ?: "",
@@ -755,7 +779,7 @@ object SupabaseSyncService {
                     )
                     lineItemsByTx.getOrPut(txId) { mutableListOf() }.add(li)
                 }
-                return txList.map { tx ->
+                txList.map { tx ->
                     val items = lineItemsByTx[tx.id]
                     if (items != null) tx.copy(lineItems = items) else tx
                 }
@@ -768,21 +792,15 @@ object SupabaseSyncService {
         }
     }
 
-    fun fetchAllExpenses(ownerPhone: String = ""): List<ExpItem>? {
+    fun fetchAllExpenses(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<ExpItem>? {
         val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
         return try {
-            val json = SupabaseClient.fetchRows("expenses", filter)
-            if (json == null) {
-                android.util.Log.e("SyncService", "fetchAllExpenses: fetchRows returned null")
-                return null
-            }
+            val json = SupabaseClient.fetchRowsSince("expenses", filter, sinceUpdatedAt) ?: return null
             if (json.isEmpty()) return emptyList()
-
             val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
                 json, object : TypeToken<List<Map<String, Any?>>>() {}.type
             ) ?: emptyList()
-
-            val list = rawList.mapNotNull { raw ->
+            rawList.mapNotNull { raw ->
                 try {
                     ExpItem(
                         id = raw["id"]?.toString() ?: return@mapNotNull null,
@@ -800,31 +818,25 @@ object SupabaseSyncService {
                         recurringFrequency = raw["recurring_frequency"]?.toString(),
                         lastGenerated = raw["last_generated"]?.toString(),
                         isVariableAmount = raw["is_variable_amount"] as? Boolean ?: false,
-                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
                     )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllExpenses: skip bad row id=${raw["id"]}", e)
-                    null
-                }
+                } catch (_: Exception) { null }
             }
-            android.util.Log.d("SyncService", "fetchAllExpenses: parsed ${list.size} expenses")
-            list
         } catch (e: Exception) {
             android.util.Log.e("SyncService", "fetchAllExpenses FAILED", e)
             null
         }
     }
 
-    fun fetchAllProducts(ownerPhone: String = ""): List<ProductItem>? {
+    fun fetchAllProducts(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<ProductItem>? {
         val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
         return try {
-            val json = SupabaseClient.fetchRows("products", filter) ?: return null
+            val json = SupabaseClient.fetchRowsSince("products", filter, sinceUpdatedAt) ?: return null
             if (json.isEmpty()) return emptyList()
-
             val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
                 json, object : TypeToken<List<Map<String, Any?>>>() {}.type
             ) ?: emptyList()
-
             rawList.mapNotNull { raw ->
                 try {
                     ProductItem(
@@ -845,30 +857,26 @@ object SupabaseSyncService {
                         offerGetQty = (raw["offer_get_qty"] as? Number)?.toInt() ?: 0,
                         imageUrl = raw["image_url"]?.toString() ?: "",
                         extraBarcodes = try {
-                            com.google.gson.Gson().fromJson(
+                            Gson().fromJson(
                                 raw["extra_barcodes"]?.toString() ?: "[]",
-                                object : com.google.gson.reflect.TypeToken<List<String>>() {}.type
+                                object : TypeToken<List<String>>() {}.type
                             )
-                        } catch (_: Exception) { emptyList() }
+                        } catch (_: Exception) { emptyList() },
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
                     )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllProducts: skip bad row id=${raw["id"]}", e)
-                    null
-                }
+                } catch (_: Exception) { null }
             }
         } catch (_: Exception) { null }
     }
 
-    fun fetchAllParties(ownerPhone: String = ""): List<Party>? {
+    fun fetchAllParties(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<Party>? {
         val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
         return try {
-            val json = SupabaseClient.fetchRows("parties", filter) ?: return null
+            val json = SupabaseClient.fetchRowsSince("parties", filter, sinceUpdatedAt) ?: return null
             if (json.isEmpty()) return emptyList()
-
             val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
                 json, object : TypeToken<List<Map<String, Any?>>>() {}.type
             ) ?: emptyList()
-
             rawList.mapNotNull { raw ->
                 try {
                     val typeStr = raw["type"]?.toString() ?: "CUSTOMER"
@@ -880,12 +888,10 @@ object SupabaseSyncService {
                         address = raw["address"]?.toString() ?: "",
                         type = partyKind,
                         creditLimit = safeBD(raw["credit_limit"]),
-                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
                     )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllParties: skip bad row id=${raw["id"]}", e)
-                    null
-                }
+                } catch (_: Exception) { null }
             }
         } catch (e: Exception) {
             android.util.Log.e("SyncService", "fetchAllParties FAILED", e)
@@ -893,21 +899,15 @@ object SupabaseSyncService {
         }
     }
 
-    fun fetchAllPayments(ownerPhone: String = ""): List<PaymentRecord>? {
+    fun fetchAllPayments(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<PaymentRecord>? {
         val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
         return try {
-            val json = SupabaseClient.fetchRows("payments", filter)
-            if (json == null) {
-                android.util.Log.e("SyncService", "fetchAllPayments: fetchRows returned null")
-                return null
-            }
+            val json = SupabaseClient.fetchRowsSince("payments", filter, sinceUpdatedAt) ?: return null
             if (json.isEmpty()) return emptyList()
-
             val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
                 json, object : TypeToken<List<Map<String, Any?>>>() {}.type
             ) ?: emptyList()
-
-            val list = rawList.mapNotNull { raw ->
+            rawList.mapNotNull { raw ->
                 try {
                     PaymentRecord(
                         id = raw["id"]?.toString() ?: return@mapNotNull null,
@@ -917,15 +917,11 @@ object SupabaseSyncService {
                         method = raw["method"]?.toString() ?: "",
                         notes = raw["notes"]?.toString() ?: "",
                         txId = raw["tx_id"]?.toString(),
-                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
                     )
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncService", "fetchAllPayments: skip bad row id=${raw["id"]}", e)
-                    null
-                }
+                } catch (_: Exception) { null }
             }
-            android.util.Log.d("SyncService", "fetchAllPayments: parsed ${list.size} payments")
-            list
         } catch (e: Exception) {
             android.util.Log.e("SyncService", "fetchAllPayments FAILED", e)
             null

@@ -4,6 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.cigshop.accounting.core.data.*
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
+import com.cigshop.accounting.core.db.SyncMetadataEntity
+import com.cigshop.accounting.core.db.SyncOutboxEntity
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
@@ -11,8 +18,41 @@ import java.util.Date
 import java.util.Locale
 
 object BackupManager {
+    private val backupGson: Gson get() = StorePersistence.gson
 
-    fun createBackupJson(): String = StorePersistence.exportAll()
+    fun createBackupJson(): String {
+        LocalDatabaseManager.flushBlocking()
+        val allData = mutableMapOf<String, String>()
+        // Include non-operational settings keys from StorePersistence (excludes auth_session)
+        try {
+            val existing: Map<String, String>? = backupGson.fromJson(
+                StorePersistence.exportAll(),
+                object : TypeToken<Map<String, String>>() {}.type
+            )
+            if (existing != null) allData.putAll(existing)
+        } catch (_: Exception) {}
+
+        val db = LocalDatabaseManager.db
+        if (db != null) {
+            val txs = db.transactionDao().getActiveAll().map { it.toDomain() }
+            val exps = db.expenseDao().getActiveAll().map { it.toDomain() }
+            val prods = db.productDao().getActiveAll().map { it.toDomain() }
+            val parties = db.partyDao().getActiveAll().map { it.toDomain() }
+            val pays = db.paymentDao().getActiveAll().map { it.toDomain() }
+            val dels = db.deliveryDao().getActiveAll().map { it.toDomain() }
+            val audits = db.auditLogDao().getActiveAll().map { it.toDomain() }
+
+            allData["transactions"] = backupGson.toJson(txs)
+            allData["expenses"] = backupGson.toJson(exps)
+            allData["inventory"] = backupGson.toJson(prods)
+            allData["customers"] = backupGson.toJson(parties.filter { it.type == PartyKind.CUSTOMER })
+            allData["suppliers"] = backupGson.toJson(parties.filter { it.type == PartyKind.SUPPLIER })
+            allData["payments"] = backupGson.toJson(pays)
+            allData["deliveries"] = backupGson.toJson(dels)
+            allData["audit_log"] = backupGson.toJson(audits)
+        }
+        return backupGson.toJson(allData)
+    }
 
     fun shareBackup(context: Context) {
         val json = createBackupJson()
@@ -38,10 +78,82 @@ object BackupManager {
             val reader = BufferedReader(InputStreamReader(inputStream))
             val json = reader.readText()
             reader.close()
+
             val result = StorePersistence.importAll(json)
-            if (result) reloadAllStores()
+            if (result) {
+                importIntoRoomFromJson(json)
+                reloadAllStores()
+            }
             result
         } catch (_: Exception) { false }
+    }
+
+    private fun importIntoRoomFromJson(json: String) {
+        val db = LocalDatabaseManager.db ?: return
+        LocalDatabaseManager.flushBlocking()
+        val allData: Map<String, String> = backupGson.fromJson(
+            json,
+            object : TypeToken<Map<String, String>>() {}.type
+        ) ?: return
+
+        val now = System.currentTimeMillis()
+        val txs: List<TxItem> = allData["transactions"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<TxItem>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val exps: List<ExpItem> = allData["expenses"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<ExpItem>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val prods: List<ProductItem> = allData["inventory"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<ProductItem>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val custs: List<Party> = allData["customers"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<Party>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val supps: List<Party> = allData["suppliers"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<Party>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val pays: List<PaymentRecord> = allData["payments"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<PaymentRecord>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val dels: List<DeliveryItem> = allData["deliveries"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<DeliveryItem>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+        val audits: List<AuditEntry> = allData["audit_log"]?.let {
+            try { backupGson.fromJson(it, object : TypeToken<List<AuditEntry>>() {}.type) } catch (_: Exception) { null }
+        }.orEmpty()
+
+        db.runInTransaction {
+            db.transactionDao().deleteAll()
+            db.expenseDao().deleteAll()
+            db.productDao().deleteAll()
+            db.partyDao().deleteAll()
+            db.paymentDao().deleteAll()
+            db.deliveryDao().deleteAll()
+            db.auditLogDao().deleteAll()
+            db.syncOutboxDao().deleteAll()
+            db.syncMetadataDao().deleteAll()
+
+            if (txs.isNotEmpty()) db.transactionDao().upsertAll(txs.map { it.toEntity() })
+            if (exps.isNotEmpty()) db.expenseDao().upsertAll(exps.map { it.toEntity() })
+            if (prods.isNotEmpty()) db.productDao().upsertAll(prods.map { it.toEntity() })
+            val allParties = custs + supps
+            if (allParties.isNotEmpty()) db.partyDao().upsertAll(allParties.map { it.toEntity() })
+            if (pays.isNotEmpty()) db.paymentDao().upsertAll(pays.map { it.toEntity() })
+            if (dels.isNotEmpty()) db.deliveryDao().upsertAll(dels.map { it.toEntity() })
+            if (audits.isNotEmpty()) db.auditLogDao().upsertAll(audits.map { it.toEntity() })
+
+            // Queue restored records for upload on next sync
+            txs.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("transactions:${it.id}", "transactions", it.id, "UPSERT", it.updatedAt, now)) }
+            exps.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("expenses:${it.id}", "expenses", it.id, "UPSERT", it.updatedAt, now)) }
+            prods.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("products:${it.id}", "products", it.id, "UPSERT", it.updatedAt, now)) }
+            allParties.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("parties:${it.id}", "parties", it.id, "UPSERT", it.updatedAt, now)) }
+            pays.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("payments:${it.id}", "payments", it.id, "UPSERT", it.updatedAt, now)) }
+            dels.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("deliveries:${it.id}", "deliveries", it.id, "UPSERT", it.updatedAt, now)) }
+            audits.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("audit_log:${it.id}", "audit_log", it.id, "UPSERT", it.updatedAt, now)) }
+
+            db.syncMetadataDao().upsert(SyncMetadataEntity("initial_push", lastPushedAt = now))
+        }
+        StorePersistence.save("room_v1_migrated", true)
     }
 
     private fun reloadAllStores() {
@@ -50,14 +162,18 @@ object BackupManager {
         InventoryStore.loadFromDisk()
         PartyStore.loadFromDisk()
         PaymentStore.loadFromDisk()
+        DeliveryStore.loadFromDisk()
+        AuditLogStore.loadFromDisk()
     }
 
     fun clearAllData() {
+        LocalDatabaseManager.clearAllData()
         StorePersistence.clearAll()
         clearInMemoryStores()
     }
 
     fun clearAllDataExceptUsers() {
+        LocalDatabaseManager.clearAllData()
         StorePersistence.clearAllExceptUsers()
         clearInMemoryStores()
     }
@@ -69,6 +185,9 @@ object BackupManager {
         PartyStore.customers.clear()
         PartyStore.suppliers.clear()
         PaymentStore.payments.clear()
+        DeliveryStore.deliveries.clear()
+        AuditLogStore.entries.clear()
         PartyStore.ensureCashCustomer()
+        PartyStore.ensureCashSupplier()
     }
 }

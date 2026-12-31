@@ -19,6 +19,7 @@ class CigShopApp : Application() {
         // Initialize persistence so WorkManager workers can access data
         // even when MainActivity hasn't been opened (e.g., after process death)
         StorePersistence.init(applicationContext)
+        com.cigshop.accounting.core.db.LocalDatabaseManager.init(applicationContext)
         com.cigshop.accounting.core.auth.AuthSessionManager.loadFromDisk()
     }
 }

@@ -344,6 +344,43 @@ object SupabaseClient {
     }
 
     /**
+     * Batch upsert: POST a JSON array of objects with merge-duplicates to any table.
+     */
+    fun upsertRowsBatch(table: String, jsonArrayBody: String): Boolean {
+        if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
+        return try {
+            val url = URL("$baseUrl/rest/v1/$table")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            applyAuthHeaders(conn)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+            conn.doOutput = true
+            conn.connectTimeout = 20000
+            conn.readTimeout = 20000
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                writer.write(jsonArrayBody)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errorBody = try {
+                    conn.errorStream?.let { BufferedReader(InputStreamReader(it, "UTF-8")).readText() } ?: "no error body"
+                } catch (_: Exception) { "could not read error" }
+                lastError = "HTTP $code ($table batch): $errorBody"
+                Log.e("SupabaseClient", "upsertRowsBatch($table) HTTP $code: $errorBody")
+            }
+            conn.disconnect()
+            code in 200..299
+        } catch (e: Exception) {
+            lastError = "Exception ($table batch): ${e.message}"
+            Log.e("SupabaseClient", "upsertRowsBatch($table) exception: ${e.message}")
+            false
+        }
+    }
+
+    /**
      * Delete a row by id from any table.
      */
     fun deleteRow(table: String, id: String): Boolean {
@@ -412,16 +449,22 @@ object SupabaseClient {
     }
 
     /**
-     * Fetch all rows from a table.
-     * Returns null on network/HTTP error.
-     * Returns empty string on success with no rows.
-     * Returns JSON array string on success with rows.
+     * Fetch rows from a table with optional delta filter (updated_at > sinceUpdatedAt).
      */
-    fun fetchRows(table: String, filters: Map<String, String>? = null): String? {
+    fun fetchRowsSince(
+        table: String,
+        filters: Map<String, String>? = null,
+        sinceUpdatedAt: Long = 0L
+    ): String? {
         if (!isConfigured()) return null
         AuthSessionManager.ensureValidTokenBlocking()
         return try {
-            val filterQuery = filters?.entries?.joinToString("&") { "${it.key}=eq.${encodeFilterValue(it.value)}" } ?: ""
+            val parts = mutableListOf<String>()
+            filters?.entries?.forEach { parts.add("${it.key}=eq.${encodeFilterValue(it.value)}") }
+            if (sinceUpdatedAt > 0L) {
+                parts.add("updated_at=gt.$sinceUpdatedAt")
+            }
+            val filterQuery = parts.joinToString("&")
             val separator = if (filterQuery.isNotEmpty()) "&" else ""
             val url = URL("$baseUrl/rest/v1/$table?select=*$separator$filterQuery")
             val conn = url.openConnection() as HttpURLConnection
@@ -435,7 +478,7 @@ object SupabaseClient {
                 val errorBody = try {
                     conn.errorStream?.let { BufferedReader(InputStreamReader(it, "UTF-8")).readText() } ?: "no error body"
                 } catch (_: Exception) { "could not read error" }
-                Log.e("SupabaseClient", "fetchRows($table) HTTP $code: $errorBody")
+                Log.e("SupabaseClient", "fetchRowsSince($table) HTTP $code: $errorBody")
                 conn.disconnect()
                 return null
             }
@@ -443,14 +486,22 @@ object SupabaseClient {
             val response = reader.readText().trim()
             reader.close()
             conn.disconnect()
-            Log.d("SupabaseClient", "fetchRows($table): ${response.length} chars")
-            // Return empty string for empty table (not null — null means error)
+            Log.d("SupabaseClient", "fetchRowsSince($table, since=$sinceUpdatedAt): ${response.length} chars")
             if (response == "[]" || response.isEmpty()) "" else response
         } catch (e: Exception) {
-            Log.e("SupabaseClient", "fetchRows($table) exception", e)
+            Log.e("SupabaseClient", "fetchRowsSince($table) exception", e)
             null
         }
     }
+
+    /**
+     * Fetch all rows from a table.
+     * Returns null on network/HTTP error.
+     * Returns empty string on success with no rows.
+     * Returns JSON array string on success with rows.
+     */
+    fun fetchRows(table: String, filters: Map<String, String>? = null): String? =
+        fetchRowsSince(table, filters, sinceUpdatedAt = 0L)
 
     /**
      * Download a file from a public URL. Returns raw bytes or null on failure.

@@ -14,8 +14,11 @@ export default function UsersPage() {
 
   const resetPassword = async () => {
     if (!newPwd || newPwd.length < 6) { setMsg({ type: 'error', text: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' }); return }
-    const { error } = await supabase.from('users').update({ password: newPwd }).eq('phone', resetTarget.phone)
-    if (error) { setMsg({ type: 'error', text: 'فشل التحديث: ' + error.message }) }
+    const { data, error } = await supabase.functions.invoke('admin-reset-password', {
+      body: { phone: resetTarget.phone, newPassword: newPwd },
+    })
+    const errMsg = error?.message || data?.error
+    if (errMsg) { setMsg({ type: 'error', text: 'فشل التحديث: ' + errMsg }) }
     else { setMsg({ type: 'success', text: `✅ تم تغيير كلمة المرور لـ ${resetTarget.name || resetTarget.phone}` }) }
     setResetTarget(null); setNewPwd('')
   }

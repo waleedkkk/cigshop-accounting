@@ -1,17 +1,20 @@
 package com.cigshop.accounting.core.data
 
 import androidx.compose.runtime.mutableStateListOf
+import com.cigshop.accounting.core.auth.CurrentUser
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
+import com.cigshop.accounting.core.model.Role
+import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.security.PermissionPolicy
+import com.cigshop.accounting.core.sync.DeltaMergeHelper
+import com.cigshop.accounting.core.sync.SupabaseSyncService
 import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import com.cigshop.accounting.core.persistence.StorePersistence
-import com.cigshop.accounting.core.sync.SupabaseSyncService
-import com.cigshop.accounting.core.auth.CurrentUser
-import com.cigshop.accounting.core.model.Role
-import com.cigshop.accounting.core.security.PermissionPolicy
-import java.util.concurrent.atomic.AtomicInteger
 
 data class DeliveryLineItem(
     val id: String,
@@ -35,7 +38,8 @@ data class DeliveryItem(
     val notes: String,
     val transactionId: String? = null,
     val items: List<DeliveryLineItem> = emptyList(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
 ) {
     val safeTransactionId: String get() = transactionId ?: ""
     val safeItems: List<DeliveryLineItem> get() = items
@@ -56,47 +60,81 @@ data class DeliveryItem(
 }
 
 object DeliveryStore {
-    private val nextId = AtomicInteger(20)
     private const val STORE_KEY = "deliveries"
+    const val TABLE_NAME = "deliveries"
 
     val deliveries = mutableStateListOf<DeliveryItem>()
 
-    fun persist() { StorePersistence.save(STORE_KEY, deliveries.toList()) }
-
-    fun loadFromDisk() {
-        val saved = StorePersistence.load<List<DeliveryItem>>(STORE_KEY)
-        if (saved != null) {
-            deliveries.clear()
-            deliveries.addAll(saved)
-            nextId.set((deliveries.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
+    fun persist() {
+        if (LocalDatabaseManager.isInitialized) {
+            val snapshot = deliveries.toList()
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.deliveryDao().upsertAll(snapshot.map { it.toEntity() })
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, deliveries.toList())
         }
     }
 
-    /** Merge remote records using LWW conflict resolution + zombie prevention */
-    fun mergeRemote(remote: List<DeliveryItem>) {
-        val localMap = deliveries.associateBy { it.id }.toMutableMap()
-        val remoteMap = remote.associateBy { it.id }
-        for ((id, remoteItem) in remoteMap) {
-            val localItem = localMap[id]
-            if (localItem == null || remoteItem.updatedAt >= localItem.updatedAt) {
-                localMap[id] = remoteItem
+    private fun persistSingle(delivery: DeliveryItem) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.deliveryDao().upsert(delivery.toEntity())
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, delivery.id, "UPSERT", delivery.updatedAt)
+        } else {
+            StorePersistence.save(STORE_KEY, deliveries.toList())
         }
-        // Remove local records deleted on remote (zombie prevention)
-        // Keep records created in the last 10 minutes that haven't been pushed yet
-        val recentThreshold = System.currentTimeMillis() - 600_000L
-        localMap.keys.toList().forEach { id ->
-            if (id !in remoteMap) {
-                val local = localMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localMap.remove(id)
-                }
+    }
+
+    private fun persistSoftDelete(id: String, now: Long) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.deliveryDao().softDelete(id, now, now)
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, id, "DELETE", now)
+        } else {
+            StorePersistence.save(STORE_KEY, deliveries.toList())
+        }
+    }
+
+    fun loadFromDisk() {
+        val loaded = if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.flushBlocking()
+            LocalDatabaseManager.db!!.deliveryDao().getActiveAll().map { it.toDomain() }
+        } else {
+            StorePersistence.load<List<DeliveryItem>>(STORE_KEY).orEmpty()
         }
         deliveries.clear()
-        deliveries.addAll(localMap.values.sortedByDescending { it.date })
-        nextId.set((deliveries.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
-        persist()
+        deliveries.addAll(loaded.sortedByDescending { it.date })
+    }
+
+    fun mergeRemote(remote: List<DeliveryItem>) {
+        mergeRemoteDelta(remote, isFullPull = true)
+    }
+
+    fun mergeRemoteDelta(remote: List<DeliveryItem>, isFullPull: Boolean) {
+        val merged = DeltaMergeHelper.merge(
+            local = deliveries.toList(),
+            remote = remote,
+            isFullPull = isFullPull,
+            idOf = { it.id },
+            updatedAtOf = { it.updatedAt },
+            deletedAtOf = { it.deletedAt }
+        )
+        deliveries.clear()
+        deliveries.addAll(merged.activeItems.sortedByDescending { it.date })
+        if (LocalDatabaseManager.isInitialized) {
+            val upserts = merged.upserted
+            val deletes = merged.deletedIds
+            val now = System.currentTimeMillis()
+            LocalDatabaseManager.runWriteAsync { db ->
+                if (upserts.isNotEmpty()) db.deliveryDao().upsertAll(upserts.map { it.toEntity() })
+                deletes.forEach { id -> db.deliveryDao().softDelete(id, now, now) }
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, deliveries.toList())
+        }
     }
 
     fun todayStr(): String {
@@ -119,8 +157,15 @@ object DeliveryStore {
     ): DeliveryItem? {
         val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return null
         if (!PermissionPolicy.canManageDeliveries(role)) return null
+        val newId = IdGenerator.newId()
+        val normalizedItems = items.map { li ->
+            li.copy(
+                id = if (li.id.isBlank() || li.id.length < 8) IdGenerator.newId("dl") else li.id,
+                deliveryId = newId
+            )
+        }
         val delivery = DeliveryItem(
-            id = nextId.getAndIncrement().toString(),
+            id = newId,
             date = date,
             partyId = partyId,
             partyName = partyName,
@@ -131,10 +176,11 @@ object DeliveryStore {
             status = status,
             notes = notes,
             transactionId = transactionId,
-            items = items
+            items = normalizedItems,
+            updatedAt = System.currentTimeMillis()
         )
         deliveries.add(0, delivery)
-        persist()
+        persistSingle(delivery)
         SupabaseSyncService.upsertDelivery(delivery)
         AuditLogStore.log("إضافة", "توصيل", "$partyName — $address")
         return delivery
@@ -158,7 +204,7 @@ object DeliveryStore {
         if (!PermissionPolicy.canManageDeliveries(role)) return
         val idx = deliveries.indexOfFirst { it.id == id }
         if (idx >= 0) {
-            deliveries[idx] = deliveries[idx].copy(
+            val updated = deliveries[idx].copy(
                 date = date,
                 partyId = partyId,
                 partyName = partyName,
@@ -169,11 +215,17 @@ object DeliveryStore {
                 status = status,
                 notes = notes,
                 transactionId = transactionId,
-                items = items,
+                items = items.map { li ->
+                    li.copy(
+                        id = if (li.id.isBlank()) IdGenerator.newId("dl") else li.id,
+                        deliveryId = id
+                    )
+                },
                 updatedAt = System.currentTimeMillis()
             )
-            persist()
-            SupabaseSyncService.upsertDelivery(deliveries[idx])
+            deliveries[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertDelivery(updated)
             AuditLogStore.log("تعديل", "توصيل", "$partyName — $address")
         }
     }
@@ -184,22 +236,28 @@ object DeliveryStore {
         val item = deliveries.firstOrNull { it.id == id }
         val removed = deliveries.removeAll { it.id == id }
         if (removed) {
-            persist()
-            SupabaseSyncService.deleteDelivery(id)
+            val now = System.currentTimeMillis()
+            persistSoftDelete(id, now)
+            SupabaseSyncService.deleteDelivery(id, now, item?.safeItems.orEmpty())
             AuditLogStore.log("حذف", "توصيل", item?.let { "${it.partyName} — ${it.address}" } ?: id)
         }
     }
 
     /** Clear transactionId from deliveries linked to a deleted transaction. */
     fun clearTransactionRef(txId: String) {
-        var changed = false
+        val now = System.currentTimeMillis()
+        val updatedItems = mutableListOf<DeliveryItem>()
         deliveries.forEachIndexed { i, d ->
             if (d.safeTransactionId == txId) {
-                deliveries[i] = d.copy(transactionId = null)
-                changed = true
+                val updated = d.copy(transactionId = null, updatedAt = now)
+                deliveries[i] = updated
+                updatedItems.add(updated)
             }
         }
-        if (changed) persist()
+        updatedItems.forEach {
+            persistSingle(it)
+            SupabaseSyncService.upsertDelivery(it)
+        }
     }
 
     fun pendingCount(): Int = deliveries.count { it.status == "معلق" }

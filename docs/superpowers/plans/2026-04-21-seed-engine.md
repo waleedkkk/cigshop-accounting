@@ -1039,8 +1039,8 @@ git commit -m "feat: seed engine dark dashboard UI"
 
 Edit `scripts/seed/config.py`:
 ```python
-SUPABASE_URL = "https://fazkschktvqzvcvgtmrw.supabase.co"
-SUPABASE_SERVICE_KEY = "sb_secret_1dpRAYW3odvc4TBQQz56Lg_k5kPHSzX"
+SUPABASE_URL = "https://YOUR_PROJECT_REF.supabase.co"
+SUPABASE_SERVICE_KEY = "YOUR_SUPABASE_SERVICE_ROLE_KEY"
 OWNER_PHONE = "your_owner_phone"  # رقم حساب الاختبار
 ```
 

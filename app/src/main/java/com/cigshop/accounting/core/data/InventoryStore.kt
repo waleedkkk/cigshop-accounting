@@ -2,11 +2,14 @@ package com.cigshop.accounting.core.data
 
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.Snapshot
-import java.math.BigDecimal
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
 import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.sync.DeltaMergeHelper
 import com.cigshop.accounting.core.sync.SupabaseSyncService
 import com.cigshop.accounting.feature.settings.SettingsStore
-import java.util.concurrent.atomic.AtomicInteger
+import java.math.BigDecimal
 
 data class ProductItem(
     val id: String,
@@ -26,8 +29,9 @@ data class ProductItem(
     val offerGetQty: Int = 0,
     val imagePath: String = "",   // local file path
     val imageUrl: String = "",    // Supabase Storage public URL
-    val extraBarcodes: List<String> = emptyList()  // up to 2 additional barcodes
-){
+    val extraBarcodes: List<String> = emptyList(),  // up to 2 additional barcodes
+    val deletedAt: Long? = null
+) {
     val safeCostPrice: BigDecimal get() = costPrice ?: BigDecimal.ZERO
     val safeCategory: String get() = category ?: ""
     val offerDescription: String get() = if (offerEnabled && offerBuyQty > 0 && offerGetQty > 0)
@@ -39,37 +43,70 @@ data class ProductItem(
 }
 
 object InventoryStore {
-    private val nextId = AtomicInteger(20)
     private const val STORE_KEY = "inventory"
+    const val TABLE_NAME = "products"
     @Deprecated("Use SettingsStore.lowStockThreshold instead")
     const val LOW_STOCK_THRESHOLD = 10
 
     private val threshold: Int get() = SettingsStore.lowStockThreshold
 
     fun persist() {
-        StorePersistence.save(STORE_KEY, products.toList())
-        if (products.isNotEmpty()) {
-            StorePersistence.save("${STORE_KEY}_backup", products.toList())
+        if (LocalDatabaseManager.isInitialized) {
+            val snapshot = products.toList()
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.productDao().upsertAll(snapshot.map { it.toEntity() })
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, products.toList())
+            if (products.isNotEmpty()) {
+                StorePersistence.save("${STORE_KEY}_backup", products.toList())
+            }
         }
         android.util.Log.d("InventoryStore", "persist: saved ${products.size} products")
     }
 
+    private fun persistSingle(p: ProductItem, enqueue: Boolean = true) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.productDao().upsert(p.toEntity())
+            }
+            if (enqueue) {
+                LocalDatabaseManager.enqueueOutbox(TABLE_NAME, p.id, "UPSERT", p.updatedAt)
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, products.toList())
+        }
+    }
+
+    private fun persistSoftDelete(id: String, now: Long) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.productDao().softDelete(id, now, now)
+            }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, id, "DELETE", now)
+        } else {
+            StorePersistence.save(STORE_KEY, products.toList())
+        }
+    }
+
     fun loadFromDisk() {
-        val saved = StorePersistence.load<List<ProductItem>>(STORE_KEY)
-        android.util.Log.d("InventoryStore", "loadFromDisk: loaded ${saved?.size ?: "null"} products")
-        if (saved != null && saved.isNotEmpty()) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.flushBlocking()
+            val loaded = LocalDatabaseManager.db!!.productDao().getActiveAll().map { it.toDomain() }
             products.clear()
-            products.addAll(saved)
-            nextId.set((products.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
-        } else if (saved != null && saved.isEmpty()) {
-            // File existed but was empty — try backup
-            val backup = StorePersistence.load<List<ProductItem>>("${STORE_KEY}_backup")
-            if (backup != null && backup.isNotEmpty()) {
-                android.util.Log.w("InventoryStore", "loadFromDisk: main empty, restoring ${backup.size} from backup")
+            products.addAll(loaded)
+        } else {
+            val saved = StorePersistence.load<List<ProductItem>>(STORE_KEY)
+            if (saved != null && saved.isNotEmpty()) {
                 products.clear()
-                products.addAll(backup)
-                nextId.set((products.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
-                persist() // re-save main file
+                products.addAll(saved)
+            } else if (saved != null && saved.isEmpty()) {
+                val backup = StorePersistence.load<List<ProductItem>>("${STORE_KEY}_backup")
+                if (backup != null && backup.isNotEmpty()) {
+                    products.clear()
+                    products.addAll(backup)
+                    persist()
+                }
             }
         }
         migrateKiloStockToGrams()
@@ -79,42 +116,45 @@ object InventoryStore {
     private fun migrateKiloStockToGrams() {
         val migrated = StorePersistence.load<Boolean>("kilo_to_grams_migrated") ?: false
         if (migrated) return
-        var changed = false
+        val now = System.currentTimeMillis()
+        val updatedItems = mutableListOf<ProductItem>()
         products.forEachIndexed { idx, p ->
             if (p.mode == "كيلو" && p.stock < 1000) {
-                products[idx] = p.copy(stock = p.stock * 1000, updatedAt = System.currentTimeMillis())
-                changed = true
+                val updated = p.copy(stock = p.stock * 1000, updatedAt = now)
+                products[idx] = updated
+                updatedItems.add(updated)
             }
         }
-        if (changed) persist()
+        updatedItems.forEach { persistSingle(it, enqueue = true) }
         StorePersistence.save("kilo_to_grams_migrated", true)
-        android.util.Log.d("InventoryStore", "migrateKiloStockToGrams: done, changed=$changed")
     }
 
-    /** Merge remote records using timestamp-based last-write-wins */
     fun mergeRemote(remote: List<ProductItem>) {
-        val localMap = products.associateBy { it.id }.toMutableMap()
-        val remoteMap = remote.associateBy { it.id }
-        for ((id, remoteItem) in remoteMap) {
-            val localItem = localMap[id]
-            if (localItem == null || remoteItem.updatedAt >= localItem.updatedAt) {
-                localMap[id] = remoteItem
-            }
-        }
-        // Remove local records deleted on remote (zombie prevention)
-        val recentThreshold = System.currentTimeMillis() - 600_000L
-        localMap.keys.toList().forEach { id ->
-            if (id !in remoteMap) {
-                val local = localMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localMap.remove(id)
-                }
-            }
-        }
+        mergeRemoteDelta(remote, isFullPull = true)
+    }
+
+    fun mergeRemoteDelta(remote: List<ProductItem>, isFullPull: Boolean) {
+        val merged = DeltaMergeHelper.merge(
+            local = products.toList(),
+            remote = remote,
+            isFullPull = isFullPull,
+            idOf = { it.id },
+            updatedAtOf = { it.updatedAt },
+            deletedAtOf = { it.deletedAt }
+        )
         products.clear()
-        products.addAll(localMap.values)
-        nextId.set((products.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
-        persist()
+        products.addAll(merged.activeItems)
+        if (LocalDatabaseManager.isInitialized) {
+            val upserts = merged.upserted
+            val deletes = merged.deletedIds
+            val now = System.currentTimeMillis()
+            LocalDatabaseManager.runWriteAsync { db ->
+                if (upserts.isNotEmpty()) db.productDao().upsertAll(upserts.map { it.toEntity() })
+                deletes.forEach { id -> db.productDao().softDelete(id, now, now) }
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, products.toList())
+        }
     }
 
     val products = mutableStateListOf<ProductItem>()
@@ -138,7 +178,8 @@ object InventoryStore {
 
     fun add(name: String, sku: String, mode: String, qty: Int, price: BigDecimal, category: String = "", costPrice: BigDecimal = BigDecimal.ZERO, offerEnabled: Boolean = false, offerBuyQty: Int = 0, offerGetQty: Int = 0, imagePath: String = "", extraBarcodes: List<String> = emptyList()): ProductItem {
         val p = ProductItem(
-            id = nextId.getAndIncrement().toString(), name = name, sku = sku, mode = mode,
+            id = IdGenerator.newId(),
+            name = name, sku = sku, mode = mode,
             stock = qty, stockUnit = mode,
             price = price, priceUnit = "/$mode",
             isLow = qty < threshold,
@@ -152,7 +193,7 @@ object InventoryStore {
             extraBarcodes = extraBarcodes.filter { it.isNotBlank() }.take(2)
         )
         products.add(p)
-        persist()
+        persistSingle(p)
         SupabaseSyncService.upsertProduct(p)
         return p
     }
@@ -161,7 +202,7 @@ object InventoryStore {
         val idx = products.indexOfFirst { it.id == id }
         if (idx >= 0) {
             val oldName = products[idx].name
-            products[idx] = products[idx].copy(
+            val updated = products[idx].copy(
                 name = name, sku = sku, mode = mode,
                 stock = qty, stockUnit = mode,
                 price = price, priceUnit = "/$mode",
@@ -175,8 +216,9 @@ object InventoryStore {
                 imagePath = imagePath,
                 extraBarcodes = (extraBarcodes ?: products[idx].extraBarcodes).filter { it.isNotBlank() }.take(2)
             )
-            persist()
-            SupabaseSyncService.upsertProduct(products[idx])
+            products[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertProduct(updated)
             if (oldName != name) {
                 renameProductInTransactions(id, name)
             }
@@ -185,7 +227,7 @@ object InventoryStore {
 
     private fun renameProductInTransactions(productId: String, newName: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedTxs = mutableListOf<TxItem>()
         Snapshot.withMutableSnapshot {
             TransactionStore.transactions.forEachIndexed { i, tx ->
                 val lines = tx.safeLineItems
@@ -195,12 +237,25 @@ object InventoryStore {
                     }
                     val updated = tx.copy(lineItems = updatedLines, updatedAt = now)
                     TransactionStore.transactions[i] = updated
-                    SupabaseSyncService.upsertTransaction(updated)
-                    changed = true
+                    updatedTxs.add(updated)
                 }
             }
         }
-        if (changed) TransactionStore.persist()
+        updatedTxs.forEach {
+            SupabaseSyncService.upsertTransaction(it)
+            if (LocalDatabaseManager.isInitialized) {
+                LocalDatabaseManager.enqueueOutbox(TransactionStore.TABLE_NAME, it.id, "UPSERT", it.updatedAt)
+            }
+        }
+        if (updatedTxs.isNotEmpty()) {
+            if (LocalDatabaseManager.isInitialized) {
+                LocalDatabaseManager.runWriteAsync { db ->
+                    db.transactionDao().upsertAll(updatedTxs.map { it.toEntity() })
+                }
+            } else {
+                TransactionStore.persist()
+            }
+        }
     }
 
     fun remove(id: String): Boolean {
@@ -213,7 +268,11 @@ object InventoryStore {
             try { java.io.File(product.imagePath).delete() } catch (_: Exception) {}
         }
         val removed = products.removeAll { it.id == id }
-        if (removed) { persist(); SupabaseSyncService.deleteProduct(id) }
+        if (removed) {
+            val now = System.currentTimeMillis()
+            persistSoftDelete(id, now)
+            SupabaseSyncService.deleteProduct(id, now)
+        }
         return removed
     }
 
@@ -221,8 +280,9 @@ object InventoryStore {
     fun updateImagePath(id: String, newPath: String) {
         val idx = products.indexOfFirst { it.id == id }
         if (idx >= 0) {
-            products[idx] = products[idx].copy(imagePath = newPath)
-            persist()
+            val updated = products[idx].copy(imagePath = newPath)
+            products[idx] = updated
+            persistSingle(updated, enqueue = false)
         }
     }
 
@@ -231,9 +291,10 @@ object InventoryStore {
         if (idx >= 0) {
             val p = products[idx]
             val newStock = (p.stock + delta).coerceAtLeast(0)
-            products[idx] = p.copy(stock = newStock, isLow = newStock < threshold, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertProduct(products[idx])
+            val updated = p.copy(stock = newStock, isLow = newStock < threshold, updatedAt = System.currentTimeMillis())
+            products[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertProduct(updated)
         }
     }
 
@@ -251,29 +312,32 @@ object InventoryStore {
                 (oldCost.multiply(BigDecimal(oldStock)) + newCostPrice.multiply(BigDecimal(purchasedQty)))
                     .divide(BigDecimal(totalQty), 2, java.math.RoundingMode.HALF_UP)
             } else newCostPrice
-            products[idx] = products[idx].copy(costPrice = weightedCost, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertProduct(products[idx])
+            val updated = p.copy(costPrice = weightedCost, updatedAt = System.currentTimeMillis())
+            products[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertProduct(updated)
         }
     }
 
     fun renameCategoryInProducts(oldCategory: String, newCategory: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedItems = mutableListOf<ProductItem>()
         products.forEachIndexed { i, p ->
             if (p.safeCategory == oldCategory) {
                 val updated = p.copy(category = newCategory, updatedAt = now)
                 products[i] = updated
-                SupabaseSyncService.upsertProduct(updated)
-                changed = true
+                updatedItems.add(updated)
             }
         }
-        if (changed) persist()
+        updatedItems.forEach {
+            persistSingle(it)
+            SupabaseSyncService.upsertProduct(it)
+        }
     }
 
     fun renameUnitInProducts(oldUnit: String, newUnit: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedItems = mutableListOf<ProductItem>()
         products.forEachIndexed { i, p ->
             if (p.mode == oldUnit) {
                 val updated = p.copy(
@@ -283,10 +347,12 @@ object InventoryStore {
                     updatedAt = now
                 )
                 products[i] = updated
-                SupabaseSyncService.upsertProduct(updated)
-                changed = true
+                updatedItems.add(updated)
             }
         }
-        if (changed) persist()
+        updatedItems.forEach {
+            persistSingle(it)
+            SupabaseSyncService.upsertProduct(it)
+        }
     }
 }

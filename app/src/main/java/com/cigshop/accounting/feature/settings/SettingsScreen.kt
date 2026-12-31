@@ -935,603 +935,74 @@ fun SettingsScreen(
     }
 
     // ── Dialogs ──
-
-    if (showEditNameDialog) {
-        TextEditDialog(
-            title = "تعديل الاسم",
-            currentValue = CurrentUser.user?.name ?: SettingsStore.userName,
-            onDismiss = { showEditNameDialog = false },
-            onConfirm = { newName ->
-                val trimmedName = newName.trim()
-                val u = CurrentUser.user
-                showEditNameDialog = false
-                if (u != null) {
-                    if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                AuthSessionManager.updateStaffBlocking(u.id, trimmedName, u.phone, u.password, u.role)
-                            }
-                            if (res.ok) {
-                                val updated = UserAccountStore.updateLocalOnly(res.user ?: u.copy(name = trimmedName))
-                                CurrentUser.user = updated
-                                snackbarHostState.showSnackbar("تم تحديث الاسم")
-                            } else {
-                                snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل تحديث الاسم" })
-                            }
-                        }
-                    } else {
-                        UserAccountStore.update(u.id, trimmedName, u.phone, u.password, u.role)
-                        CurrentUser.user = UserAccountStore.users.firstOrNull { acc -> acc.id == u.id } ?: u.copy(name = trimmedName)
-                    }
-                } else {
-                    SettingsStore.userName = trimmedName
-                }
-            }
-        )
-    }
-
-    if (showChangePasswordDialog) {
-        ChangePasswordDialog(
-            onDismiss = { showChangePasswordDialog = false; changePasswordError = "" },
-            onConfirm = { oldPwd, newPwd ->
-                val u = CurrentUser.user
-                if (u == null) {
-                    changePasswordError = "لا يوجد مستخدم مسجّل دخوله"
-                } else if (oldPwd.isBlank()) {
-                    changePasswordError = "أدخل كلمة المرور الحالية"
-                } else if (newPwd.length < 6) {
-                    changePasswordError = "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل"
-                } else if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            AuthSessionManager.changeOwnPasswordBlocking(oldPwd, newPwd)
-                        }
-                        if (!res.ok) {
-                            changePasswordError = res.errorMessage.ifBlank { "فشل تغيير كلمة المرور" }
-                        } else {
-                            val updated = UserAccountStore.updateLocalOnly(
-                                res.user ?: u.copy(password = UserAccountStore.hashPassword(newPwd))
-                            )
-                            CurrentUser.user = updated
-                            val savedPhone = prefsRepo.rememberedPhone.first()
-                            if (savedPhone.isNotBlank()) {
-                                prefsRepo.setRememberedPassword(newPwd)
-                            }
-                            showChangePasswordDialog = false
-                            changePasswordError = ""
-                            snackbarHostState.showSnackbar("تم تغيير كلمة المرور بنجاح")
-                        }
-                    }
-                } else if (UserAccountStore.findByCredentials(u.phone, oldPwd) == null) {
-                    changePasswordError = "كلمة المرور الحالية غير صحيحة"
-                } else {
-                    UserAccountStore.update(u.id, u.name, u.phone, newPwd, u.role)
-                    CurrentUser.user = UserAccountStore.users.firstOrNull { acc -> acc.id == u.id }
-                        ?: u.copy(password = UserAccountStore.hashPassword(newPwd))
-                    // Update remembered password if "remember me" is active
-                    scope.launch {
-                        val savedPhone = prefsRepo.rememberedPhone.first()
-                        if (savedPhone.isNotBlank()) {
-                            prefsRepo.setRememberedPassword(newPwd)
-                        }
-                    }
-                    showChangePasswordDialog = false
-                    changePasswordError = ""
-                    scope.launch { snackbarHostState.showSnackbar("تم تغيير كلمة المرور بنجاح") }
-                }
-            },
-            errorMessage = changePasswordError
-        )
-    }
-
-    if (showEditShopDialog) {
-        TextEditDialog(
-            title = "تعديل اسم المحل",
-            currentValue = SettingsStore.shopName,
-            onDismiss = { showEditShopDialog = false },
-            onConfirm = { SettingsStore.shopName = it; showEditShopDialog = false; scope.launch { prefsRepo.setShopName(it) } }
-        )
-    }
-
-    if (showEditRoleDialog) {
-        SingleChoiceDialog(
-            title = "تغيير الصلاحية",
-            options = listOf("سوبر أدمن", "مدير", "محاسب", "بائع", "مشاهد"),
-            selected = CurrentUser.role,
-            onDismiss = { showEditRoleDialog = false },
-            onConfirm = {
-                val u = CurrentUser.user
-                if (u != null) UserAccountStore.update(u.id, u.name, u.phone, u.password, it)
-                else SettingsStore.role = it
-                showEditRoleDialog = false
-            }
-        )
-    }
-
-    if (showCurrencyDialog) {
-        SingleChoiceDialog(
-            title = "اختيار العملة",
-            options = listOf("₪ شيكل إسرائيلي (ILS)", "$ دولار أمريكي (USD)", "€ يورو (EUR)", "د.أ دينار أردني (JOD)"),
-            selected = SettingsStore.currency,
-            onDismiss = { showCurrencyDialog = false },
-            onConfirm = { SettingsStore.currency = it; showCurrencyDialog = false; scope.launch { prefsRepo.setCurrency(it) } }
-        )
-    }
-
-    if (showNumberFormatDialog) {
-        SingleChoiceDialog(
-            title = "تنسيق الأرقام",
-            options = listOf("1,234.50", "1.234,50", "1 234.50"),
-            selected = SettingsStore.numberFormat,
-            onDismiss = { showNumberFormatDialog = false },
-            onConfirm = { SettingsStore.numberFormat = it; showNumberFormatDialog = false; scope.launch { prefsRepo.setNumberFormat(it) } }
-        )
-    }
-
-    if (showLogoutDialog) {
-        ConfirmDialog(
-            title = "تسجيل الخروج",
-            message = "هل أنت متأكد من تسجيل الخروج؟\nسيتم حفظ بياناتك المحلية.",
-            confirmText = "خروج",
-            isDestructive = true,
-            onDismiss = { showLogoutDialog = false },
-            onConfirm = {
-                showLogoutDialog = false
-                onLogout()
-            }
-        )
-    }
-
-    if (showClearDataDialog) {
-        ConfirmDialog(
-            title = "مسح جميع البيانات",
-            message = "⚠️ تحذير: سيتم حذف جميع البيانات (محلياً وسحابياً) ما عدا حسابات المستخدمين.\nلا يمكن التراجع عن هذا الإجراء.\n\nهل تريد المتابعة؟",
-            confirmText = "مسح الكل",
-            isDestructive = true,
-            onDismiss = { showClearDataDialog = false },
-            onConfirm = {
-                showClearDataDialog = false
-                BackupManager.clearAllDataExceptUsers()
-                scope.launch {
-                    // Also wipe cloud backup
-                    SupabaseClient.deleteRow("app_sync", "cigshop_backup")
-                    snackbarHostState.showSnackbar("تم مسح جميع البيانات (محلياً وسحابياً)")
-                }
-            }
-        )
-    }
-
-    if (showExportDialog) {
-        ConfirmDialog(
-            title = "تصدير البيانات",
-            message = "سيتم تصدير جميع البيانات (المعاملات، المخزون، العملاء، المصروفات) كملف CSV.\n\nهل تريد المتابعة؟",
-            confirmText = "تصدير",
-            isDestructive = false,
-            onDismiss = { showExportDialog = false },
-            onConfirm = {
-                showExportDialog = false
-                scope.launch { snackbarHostState.showSnackbar("تم تصدير البيانات بنجاح") }
-            }
-        )
-    }
-
-    // Subscription limit alert
-    subscriptionLimitMessage?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { subscriptionLimitMessage = null },
-            title = { Text("حد الباقة المجانية") },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { subscriptionLimitMessage = null }) { Text("حسناً") }
-            }
-        )
-    }
-
-    if (showAddUserDialog) {
-        AddUserDialog(
-            onDismiss = { showAddUserDialog = false },
-            onConfirm = { name, phone, password, role ->
-                showAddUserDialog = false
-                if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            AuthSessionManager.addStaffBlocking(
-                                UserAccountStore.nextLocalId(),
-                                name,
-                                phone,
-                                password,
-                                role
-                            )
-                        }
-                        if (res.ok && res.user != null) {
-                            UserAccountStore.addLocalOnly(res.user)
-                            AuditLogStore.log("إضافة", "مستخدم", "$name ($role)")
-                            snackbarHostState.showSnackbar("تم إضافة الموظف بنجاح")
-                        } else {
-                            snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل إضافة الموظف" })
-                        }
-                    }
-                } else {
-                    UserAccountStore.add(name, phone, password, role)
-                    AuditLogStore.log("إضافة", "مستخدم", "$name ($role)")
-                }
-            }
-        )
-    }
-
-    val user = userToDelete
-    if (showDeleteUserDialog && user != null) {
-        ConfirmDialog(
-            title = "حذف المستخدم",
-            message = "هل تريد حذف حساب \"${user.name}\"؟",
-            confirmText = "حذف",
-            isDestructive = true,
-            onDismiss = { showDeleteUserDialog = false; userToDelete = null },
-            onConfirm = {
-                val targetUser = user
-                showDeleteUserDialog = false
-                userToDelete = null
-                if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            AuthSessionManager.deleteStaffBlocking(targetUser.id)
-                        }
-                        if (res.ok) {
-                            UserAccountStore.removeLocalOnly(targetUser.id)
-                            AuditLogStore.log("حذف", "مستخدم", targetUser.name)
-                            snackbarHostState.showSnackbar("تم حذف المستخدم")
-                        } else {
-                            snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل حذف المستخدم" })
-                        }
-                    }
-                } else {
-                    UserAccountStore.remove(targetUser.id)
-                    AuditLogStore.log("حذف", "مستخدم", targetUser.name)
-                }
-            }
-        )
-    }
-
-    userToEdit?.let { editUser ->
-        EditUserDialog(
-            user = editUser,
-            onDismiss = { userToEdit = null },
-            onSave = { name, phone, password, role ->
-                val targetUser = editUser
-                userToEdit = null
-                if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            AuthSessionManager.updateStaffBlocking(targetUser.id, name, phone, password, role)
-                        }
-                        if (res.ok) {
-                            UserAccountStore.updateLocalOnly(res.user ?: targetUser.copy(name = name, phone = phone, role = role))
-                            AuditLogStore.log("تعديل", "مستخدم", "$name ($role)")
-                            snackbarHostState.showSnackbar("تم تحديث بيانات الموظف")
-                        } else {
-                            snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل تعديل المستخدم" })
-                        }
-                    }
-                } else {
-                    UserAccountStore.update(targetUser.id, name, phone, password, role)
-                    AuditLogStore.log("تعديل", "مستخدم", "$name ($role)")
-                }
-            }
-        )
-    }
-
-    if (showDefaultTaxRateDialog) {
-        TextEditDialog(
-            title = "نسبة الضريبة الافتراضية %",
-            currentValue = SettingsStore.defaultTaxRate,
-            onDismiss = { showDefaultTaxRateDialog = false },
-            onConfirm = {
-                SettingsStore.defaultTaxRate = it
-                showDefaultTaxRateDialog = false
-                scope.launch { prefsRepo.setDefaultTaxRate(it) }
-            }
-        )
-    }
-
-    if (showLowStockThresholdDialog) {
-        TextEditDialog(
-            title = "حد التنبيه للمخزون المنخفض",
-            currentValue = SettingsStore.lowStockThreshold.toString(),
-            onDismiss = { showLowStockThresholdDialog = false },
-            onConfirm = {
-                val value = it.toIntOrNull() ?: 10
-                SettingsStore.lowStockThreshold = value
-                showLowStockThresholdDialog = false
-                scope.launch { prefsRepo.setLowStockThreshold(value) }
-            }
-        )
-    }
-
-    if (showBusinessAddressDialog) {
-        TextEditDialog(
-            title = "عنوان المحل",
-            currentValue = SettingsStore.businessAddress,
-            onDismiss = { showBusinessAddressDialog = false },
-            onConfirm = {
-                SettingsStore.businessAddress = it
-                showBusinessAddressDialog = false
-                scope.launch { prefsRepo.setBusinessAddress(it) }
-            }
-        )
-    }
-
-    if (showVatNumberDialog) {
-        TextEditDialog(
-            title = "الرقم الضريبي",
-            currentValue = SettingsStore.vatNumber,
-            onDismiss = { showVatNumberDialog = false },
-            onConfirm = {
-                SettingsStore.vatNumber = it
-                showVatNumberDialog = false
-                scope.launch { prefsRepo.setVatNumber(it) }
-            }
-        )
-    }
-
-    // ── Shop Phone Dialog ──
-    if (showShopPhoneDialog) {
-        TextEditDialog(
-            title = "رقم هاتف المحل",
-            currentValue = SettingsStore.shopPhone,
-            onDismiss = { showShopPhoneDialog = false },
-            onConfirm = {
-                SettingsStore.shopPhone = it
-                showShopPhoneDialog = false
-                scope.launch { prefsRepo.setShopPhone(it) }
-            }
-        )
-    }
-
-    // ── Country Code Dialog ──
-    if (showCountryCodeDialog) {
-        TextEditDialog(
-            title = "رمز الدولة (بدون +)",
-            currentValue = SettingsStore.countryCode,
-            onDismiss = { showCountryCodeDialog = false },
-            onConfirm = {
-                val code = it.replace("+", "").trim()
-                SettingsStore.countryCode = code
-                showCountryCodeDialog = false
-                scope.launch { prefsRepo.setCountryCode(code) }
-            }
-        )
-    }
-
-    // ── Payment Terms Dialog ──
-    if (showPaymentTermsDialog) {
-        SingleChoiceDialog(
-            title = "مهلة السداد الافتراضية",
-            options = listOf("فوري", "7 أيام", "15 يوم", "30 يوم", "60 يوم"),
-            selected = when (SettingsStore.defaultPaymentDays) {
-                7 -> "7 أيام"
-                15 -> "15 يوم"
-                30 -> "30 يوم"
-                60 -> "60 يوم"
-                else -> "فوري"
-            },
-            onDismiss = { showPaymentTermsDialog = false },
-            onConfirm = {
-                val days = when (it) {
-                    "7 أيام" -> 7
-                    "15 يوم" -> 15
-                    "30 يوم" -> 30
-                    "60 يوم" -> 60
-                    else -> 0
-                }
-                SettingsStore.defaultPaymentDays = days
-                showPaymentTermsDialog = false
-                scope.launch { prefsRepo.setDefaultPaymentDays(days) }
-            }
-        )
-    }
-
-    // ── Invoice Prefix Dialog ──
-    if (showInvoicePrefixDialog) {
-        TextEditDialog(
-            title = "بادئة رقم الفاتورة (مثال: INV-)",
-            currentValue = SettingsStore.invoicePrefix,
-            onDismiss = { showInvoicePrefixDialog = false },
-            onConfirm = {
-                SettingsStore.invoicePrefix = it
-                showInvoicePrefixDialog = false
-                scope.launch { prefsRepo.setInvoicePrefix(it) }
-            }
-        )
-    }
-
-    // ── PIN Setup Dialog ──
-    if (showPinSetupDialog) {
-        PinSetupDialog(
-            onDismiss = { showPinSetupDialog = false },
-            onConfirm = { pin ->
-                SettingsStore.pinEnabled = true
-                showPinSetupDialog = false
-                scope.launch {
-                    prefsRepo.setPin(pin)
-                    prefsRepo.setPinEnabled(true)
-                    snackbarHostState.showSnackbar("تم تعيين رمز PIN بنجاح")
-                }
-            }
-        )
-    }
-
-    // ── Auto-Lock Dialog ──
-    if (showAutoLockDialog) {
-        SingleChoiceDialog(
-            title = "مهلة القفل التلقائي",
-            options = listOf("معطل", "1 دقيقة", "5 دقائق", "15 دقيقة", "30 دقيقة"),
-            selected = when (SettingsStore.autoLockMinutes) {
-                1 -> "1 دقيقة"
-                5 -> "5 دقائق"
-                15 -> "15 دقيقة"
-                30 -> "30 دقيقة"
-                else -> "معطل"
-            },
-            onDismiss = { showAutoLockDialog = false },
-            onConfirm = {
-                val mins = when (it) {
-                    "1 دقيقة" -> 1
-                    "5 دقائق" -> 5
-                    "15 دقيقة" -> 15
-                    "30 دقيقة" -> 30
-                    else -> 0
-                }
-                SettingsStore.autoLockMinutes = mins
-                showAutoLockDialog = false
-                scope.launch { prefsRepo.setAutoLockMinutes(mins) }
-            }
-        )
-    }
-
-    // ── Auto-Sync Dialog ──
-    if (showAutoSyncDialog) {
-        SingleChoiceDialog(
-            title = "فترة المزامنة التلقائية",
-            options = listOf("يدوي فقط", "كل 5 دقائق", "كل 15 دقيقة", "كل 30 دقيقة", "كل ساعة"),
-            selected = when (SettingsStore.autoSyncMinutes) {
-                0 -> "يدوي فقط"
-                5 -> "كل 5 دقائق"
-                15 -> "كل 15 دقيقة"
-                30 -> "كل 30 دقيقة"
-                60 -> "كل ساعة"
-                else -> "كل 5 دقائق"
-            },
-            onDismiss = { showAutoSyncDialog = false },
-            onConfirm = {
-                val mins = when (it) {
-                    "يدوي فقط" -> 0
-                    "كل 5 دقائق" -> 5
-                    "كل 15 دقيقة" -> 15
-                    "كل 30 دقيقة" -> 30
-                    "كل ساعة" -> 60
-                    else -> 5
-                }
-                SettingsStore.autoSyncMinutes = mins
-                showAutoSyncDialog = false
-                scope.launch { prefsRepo.setAutoSyncMinutes(mins) }
-            }
-        )
-    }
-
-    // ── Custom Expense Categories Dialog ──
-    if (showCustomExpCategoriesDialog) {
-        ListEditDialog(
-            title = "تصنيفات المصروفات",
-            items = SettingsStore.customExpenseCategories.ifEmpty { listOf("كهرباء", "رواتب", "نقل", "إيجار", "صيانة", "أخرى") },
-            onDismiss = { showCustomExpCategoriesDialog = false },
-            onConfirm = { newList ->
-                val oldList = SettingsStore.customExpenseCategories.ifEmpty { listOf("كهرباء", "رواتب", "نقل", "إيجار", "صيانة", "أخرى") }
-                // Cascade renamed categories to existing expenses
-                val minSize = minOf(oldList.size, newList.size)
-                for (i in 0 until minSize) {
-                    if (oldList[i] != newList[i]) ExpenseStore.renameCategoryInExpenses(oldList[i], newList[i])
-                }
-                SettingsStore.customExpenseCategories = newList
-                showCustomExpCategoriesDialog = false
-                StorePersistence.save("custom_expense_categories", newList)
-                SettingsStore.syncToCloud()
-                scope.launch { snackbarHostState.showSnackbar("تم حفظ تصنيفات المصروفات") }
-            }
-        )
-    }
-
-    // ── Custom Product Categories Dialog ──
-    if (showCustomProdCategoriesDialog) {
-        ListEditDialog(
-            title = "تصنيفات المنتجات",
-            items = SettingsStore.customProductCategories,
-            onDismiss = { showCustomProdCategoriesDialog = false },
-            onConfirm = { newList ->
-                val oldList = SettingsStore.customProductCategories
-                // Cascade renamed categories to existing products
-                val minSize = minOf(oldList.size, newList.size)
-                for (i in 0 until minSize) {
-                    if (oldList[i] != newList[i]) InventoryStore.renameCategoryInProducts(oldList[i], newList[i])
-                }
-                SettingsStore.customProductCategories = newList
-                showCustomProdCategoriesDialog = false
-                StorePersistence.save("custom_product_categories", newList)
-                SettingsStore.syncToCloud()
-                scope.launch { snackbarHostState.showSnackbar("تم حفظ تصنيفات المنتجات") }
-            }
-        )
-    }
-
-    // ── Custom Payment Methods Dialog ──
-    if (showCustomPaymentMethodsDialog) {
-        ListEditDialog(
-            title = "طرق الدفع",
-            items = SettingsStore.customPaymentMethods.ifEmpty { listOf("نقدي", "تحويل", "شيك") },
-            onDismiss = { showCustomPaymentMethodsDialog = false },
-            onConfirm = { newList ->
-                val oldList = SettingsStore.customPaymentMethods.ifEmpty { listOf("نقدي", "تحويل", "شيك") }
-                // Cascade renamed payment methods to existing records
-                val minSize = minOf(oldList.size, newList.size)
-                for (i in 0 until minSize) {
-                    if (oldList[i] != newList[i]) {
-                        TransactionStore.renamePaymentMethodInTransactions(oldList[i], newList[i])
-                        ExpenseStore.renamePaymentMethodInExpenses(oldList[i], newList[i])
-                        PaymentStore.renameMethodInPayments(oldList[i], newList[i])
-                    }
-                }
-                SettingsStore.customPaymentMethods = newList
-                showCustomPaymentMethodsDialog = false
-                StorePersistence.save("custom_payment_methods", newList)
-                SettingsStore.syncToCloud()
-                scope.launch { snackbarHostState.showSnackbar("تم حفظ طرق الدفع") }
-            }
-        )
-    }
-
-    // ── Custom Product Units Dialog ──
-    if (showCustomUnitsDialog) {
-        ListEditDialog(
-            title = "وحدات القياس",
-            items = SettingsStore.customProductUnits.ifEmpty { listOf("قطعة", "جرام", "كيلو", "لتر", "متر", "علبة", "كرتون") },
-            onDismiss = { showCustomUnitsDialog = false },
-            onConfirm = { newList ->
-                val oldList = SettingsStore.customProductUnits.ifEmpty { listOf("قطعة", "جرام", "كيلو", "لتر", "متر", "علبة", "كرتون") }
-                // Cascade renamed units to existing products
-                val minSize = minOf(oldList.size, newList.size)
-                for (i in 0 until minSize) {
-                    if (oldList[i] != newList[i]) InventoryStore.renameUnitInProducts(oldList[i], newList[i])
-                }
-                SettingsStore.customProductUnits = newList
-                showCustomUnitsDialog = false
-                StorePersistence.save("custom_product_units", newList)
-                SettingsStore.syncToCloud()
-                scope.launch { snackbarHostState.showSnackbar("تم حفظ وحدات القياس") }
-            }
-        )
-    }
-
-    // ── Audit Log Dialog ──
-    if (showAuditLogDialog) {
-        AuditLogDialog(onDismiss = { showAuditLogDialog = false })
-    }
-
-    // ── Barcode Export Dialog ──
-    if (showBarcodeExportDialog) {
-        BarcodeExportDialog(
-            onDismiss = { showBarcodeExportDialog = false },
-            onSuccess = { fileName ->
-                scope.launch {
-                    snackbarHostState.showSnackbar("✅ تم حفظ: $fileName في مجلد التنزيلات")
-                }
-            },
-            onError = { error ->
-                scope.launch {
-                    snackbarHostState.showSnackbar("❌ خطأ: $error")
-                }
-            }
-        )
-    }
+    SettingsDialogsHost(
+        scope = scope,
+        snackbarHostState = snackbarHostState,
+        prefsRepo = prefsRepo,
+        onLogout = onLogout,
+        showEditNameDialog = showEditNameDialog,
+        onDismissEditName = { showEditNameDialog = false },
+        showChangePasswordDialog = showChangePasswordDialog,
+        changePasswordError = changePasswordError,
+        onChangePasswordError = { changePasswordError = it },
+        onDismissChangePassword = { showChangePasswordDialog = false; changePasswordError = "" },
+        showEditShopDialog = showEditShopDialog,
+        onDismissEditShop = { showEditShopDialog = false },
+        showEditRoleDialog = showEditRoleDialog,
+        onDismissEditRole = { showEditRoleDialog = false },
+        showCurrencyDialog = showCurrencyDialog,
+        onDismissCurrency = { showCurrencyDialog = false },
+        showNumberFormatDialog = showNumberFormatDialog,
+        onDismissNumberFormat = { showNumberFormatDialog = false },
+        showLogoutDialog = showLogoutDialog,
+        onDismissLogout = { showLogoutDialog = false },
+        showClearDataDialog = showClearDataDialog,
+        onDismissClearData = { showClearDataDialog = false },
+        showExportDialog = showExportDialog,
+        onDismissExport = { showExportDialog = false },
+        subscriptionLimitMessage = subscriptionLimitMessage,
+        onDismissSubscriptionLimit = { subscriptionLimitMessage = null },
+        showAddUserDialog = showAddUserDialog,
+        onDismissAddUser = { showAddUserDialog = false },
+        showDeleteUserDialog = showDeleteUserDialog,
+        userToDelete = userToDelete,
+        onDismissDeleteUser = { showDeleteUserDialog = false; userToDelete = null },
+        userToEdit = userToEdit,
+        onDismissEditUser = { userToEdit = null },
+        showDefaultTaxRateDialog = showDefaultTaxRateDialog,
+        onDismissDefaultTaxRate = { showDefaultTaxRateDialog = false },
+        showLowStockThresholdDialog = showLowStockThresholdDialog,
+        onDismissLowStockThreshold = { showLowStockThresholdDialog = false },
+        showBusinessAddressDialog = showBusinessAddressDialog,
+        onDismissBusinessAddress = { showBusinessAddressDialog = false },
+        showVatNumberDialog = showVatNumberDialog,
+        onDismissVatNumber = { showVatNumberDialog = false },
+        showShopPhoneDialog = showShopPhoneDialog,
+        onDismissShopPhone = { showShopPhoneDialog = false },
+        showCountryCodeDialog = showCountryCodeDialog,
+        onDismissCountryCode = { showCountryCodeDialog = false },
+        showPaymentTermsDialog = showPaymentTermsDialog,
+        onDismissPaymentTerms = { showPaymentTermsDialog = false },
+        showInvoicePrefixDialog = showInvoicePrefixDialog,
+        onDismissInvoicePrefix = { showInvoicePrefixDialog = false },
+        showPinSetupDialog = showPinSetupDialog,
+        onDismissPinSetup = { showPinSetupDialog = false },
+        showAutoLockDialog = showAutoLockDialog,
+        onDismissAutoLock = { showAutoLockDialog = false },
+        showAutoSyncDialog = showAutoSyncDialog,
+        onDismissAutoSync = { showAutoSyncDialog = false },
+        showCustomExpCategoriesDialog = showCustomExpCategoriesDialog,
+        onDismissCustomExpCategories = { showCustomExpCategoriesDialog = false },
+        showCustomProdCategoriesDialog = showCustomProdCategoriesDialog,
+        onDismissCustomProdCategories = { showCustomProdCategoriesDialog = false },
+        showCustomPaymentMethodsDialog = showCustomPaymentMethodsDialog,
+        onDismissCustomPaymentMethods = { showCustomPaymentMethodsDialog = false },
+        showCustomUnitsDialog = showCustomUnitsDialog,
+        onDismissCustomUnits = { showCustomUnitsDialog = false },
+        showAuditLogDialog = showAuditLogDialog,
+        onDismissAuditLog = { showAuditLogDialog = false },
+        showBarcodeExportDialog = showBarcodeExportDialog,
+        onDismissBarcodeExport = { showBarcodeExportDialog = false }
+    )
 }
-
-// ── Reusable Components ──
 

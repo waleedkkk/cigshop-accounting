@@ -1,0 +1,96 @@
+package com.cigshop.accounting.reports
+
+import com.cigshop.accounting.core.data.ExpItem
+import com.cigshop.accounting.core.data.Party
+import com.cigshop.accounting.core.data.PartyKind
+import com.cigshop.accounting.core.data.ProductItem
+import com.cigshop.accounting.core.data.TxItem
+import com.cigshop.accounting.core.data.TxLineItem
+import com.cigshop.accounting.feature.reports.ReportsCalculator
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.math.BigDecimal
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+class ReportsCalculatorTest {
+
+    @Test
+    fun `compute calculates sales, returns, piece and kilo COGS, profits, aging, and inventory accurately`() {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
+        val now = sdf.parse("31/12/2026")!!.time
+
+        val customer = Party("c1", "زبون أ", "", "", PartyKind.CUSTOMER)
+        val supplier = Party("s1", "مورد أ", "", "", PartyKind.SUPPLIER)
+
+        val packProduct = ProductItem(
+            id = "p1", name = "علبة", sku = "1", mode = "علبة",
+            stock = 10, stockUnit = "علبة", price = BigDecimal("20.00"),
+            priceUnit = "/علبة", isLow = false, costPrice = BigDecimal("15.00")
+        )
+        val kiloProduct = ProductItem(
+            id = "p2", name = "تبغ", sku = "2", mode = "كيلو",
+            stock = 2000, stockUnit = "كيلو", price = BigDecimal("100.00"),
+            priceUnit = "/كيلو", isLow = false, costPrice = BigDecimal("60.00")
+        )
+
+        val sale = TxItem(
+            id = "t1", date = "29/12/2026", party = "زبون أ", type = "بيع",
+            subtotal = BigDecimal("200.00"), total = BigDecimal("200.00"),
+            paid = BigDecimal("120.00"), due = BigDecimal("80.00"),
+            status = "PARTIAL", statusLabel = "جزئي",
+            lineItems = listOf(
+                TxLineItem("p1", "علبة", 5, BigDecimal("20.00"), BigDecimal("100.00"), costAtSale = BigDecimal("15.00")), // COGS = 75
+                TxLineItem("p2", "تبغ", 500, BigDecimal("100.00"), BigDecimal("100.00"), costAtSale = BigDecimal("60.00"))  // COGS = 30
+            )
+        )
+        val customerReturn = TxItem(
+            id = "t2", date = "30/12/2026", party = "زبون أ", type = "مرتجع",
+            subtotal = BigDecimal("20.00"), total = BigDecimal("20.00"),
+            paid = BigDecimal("20.00"), due = BigDecimal.ZERO,
+            status = "FULL", statusLabel = "مسدد",
+            lineItems = listOf(
+                TxLineItem("p1", "علبة", 1, BigDecimal("20.00"), BigDecimal("20.00"), costAtSale = BigDecimal("15.00")) // COGS reversal = 15
+            )
+        )
+        val oldPurchase = TxItem(
+            id = "t3", date = "01/11/2026", party = "مورد أ", type = "شراء",
+            subtotal = BigDecimal("500.00"), total = BigDecimal("500.00"),
+            paid = BigDecimal("300.00"), due = BigDecimal("200.00"),
+            status = "PARTIAL", statusLabel = "جزئي"
+        )
+        val expense = ExpItem(
+            id = "e1", date = "31/12/2026", category = "كهرباء", notes = "",
+            amount = BigDecimal("30.00"), paid = BigDecimal("30.00"), due = BigDecimal.ZERO,
+            status = "FULL", statusLabel = "مسدد"
+        )
+
+        val snap = ReportsCalculator.compute(
+            transactions = listOf(sale, customerReturn, oldPurchase),
+            expenses = listOf(expense),
+            products = listOf(packProduct, kiloProduct),
+            customers = listOf(customer),
+            suppliers = listOf(supplier),
+            lowStockThreshold = 5,
+            nowMillis = now
+        )
+
+        // Net sales = 200 - 20 = 180
+        assertEquals(0, BigDecimal("180.00").compareTo(snap.totalSales))
+        // COGS = (75 + 30) - 15 = 90
+        assertEquals(0, BigDecimal("90.00").compareTo(snap.cogs))
+        // Gross profit = 180 - 90 = 90
+        assertEquals(0, BigDecimal("90.00").compareTo(snap.grossProfit))
+        // Net profit = 90 - 30 = 60
+        assertEquals(0, BigDecimal("60.00").compareTo(snap.netProfit))
+        // Inventory cost = (10 * 15) + (2 * 60) = 270
+        assertEquals(0, BigDecimal("270.00").compareTo(snap.totalInventoryValue))
+        // Inventory retail = (10 * 20) + (2 * 100) = 400
+        assertEquals(0, BigDecimal("400.00").compareTo(snap.totalInventoryRetail))
+        // Debt aging: 80 in 0-7 days, 200 in +30 days
+        assertEquals(0, BigDecimal("80.00").compareTo(snap.debtAging[0].second))
+        assertEquals(0, BigDecimal("200.00").compareTo(snap.debtAging[3].second))
+        // Collection rate = 100 / 180 * 100 = 55.6%
+        assertEquals(0, BigDecimal("55.6").compareTo(snap.collectionRate))
+    }
+}

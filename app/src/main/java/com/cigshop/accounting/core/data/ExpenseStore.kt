@@ -2,20 +2,23 @@ package com.cigshop.accounting.core.data
 
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.Snapshot
+import com.cigshop.accounting.core.auth.CurrentUser
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
+import com.cigshop.accounting.core.model.Role
+import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.security.PermissionPolicy
+import com.cigshop.accounting.core.sync.DeltaMergeHelper
+import com.cigshop.accounting.core.sync.SupabaseSyncService
+import com.cigshop.accounting.ui.components.CustomDateHolder
 import com.cigshop.accounting.ui.components.DateFilter
 import com.cigshop.accounting.ui.components.isWithinDays
-import com.cigshop.accounting.ui.components.CustomDateHolder
 import com.cigshop.accounting.ui.components.matchesDate
 import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.cigshop.accounting.core.persistence.StorePersistence
-import com.cigshop.accounting.core.sync.SupabaseSyncService
-import com.cigshop.accounting.core.auth.CurrentUser
-import com.cigshop.accounting.core.model.Role
-import com.cigshop.accounting.core.security.PermissionPolicy
-import java.util.concurrent.atomic.AtomicInteger
 
 data class ExpItem(
     val id: String,
@@ -33,7 +36,8 @@ data class ExpItem(
     val recurringFrequency: String? = "",
     val lastGenerated: String? = "",
     val isVariableAmount: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
 ) {
     val safeDueDate: String get() = dueDate ?: ""
     val safePaymentMethod: String get() = paymentMethod ?: ""
@@ -42,44 +46,79 @@ data class ExpItem(
 }
 
 object ExpenseStore {
-    private val nextId = AtomicInteger(20)
     private const val STORE_KEY = "expenses"
+    const val TABLE_NAME = "expenses"
 
-    fun persist() { StorePersistence.save(STORE_KEY, expenses.toList()) }
-
-    fun loadFromDisk() {
-        val saved = StorePersistence.load<List<ExpItem>>(STORE_KEY)
-        if (saved != null) {
-            expenses.clear()
-            expenses.addAll(saved)
-            nextId.set((expenses.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
+    fun persist() {
+        if (LocalDatabaseManager.isInitialized) {
+            val snapshot = expenses.toList()
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.expenseDao().upsertAll(snapshot.map { it.toEntity() })
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, expenses.toList())
         }
     }
 
-    /** Merge remote records using updatedAt timestamps to resolve conflicts */
-    fun mergeRemote(remote: List<ExpItem>) {
-        val localMap = expenses.associateBy { it.id }.toMutableMap()
-        val remoteIds = remote.map { it.id }.toSet()
-        for (item in remote) {
-            val local = localMap[item.id]
-            if (local == null || item.updatedAt >= local.updatedAt) {
-                localMap[item.id] = item
+    private fun persistSingle(exp: ExpItem) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.expenseDao().upsert(exp.toEntity())
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, exp.id, "UPSERT", exp.updatedAt)
+        } else {
+            StorePersistence.save(STORE_KEY, expenses.toList())
         }
-        // Remove local records deleted on remote (zombie prevention)
-        val recentThreshold = System.currentTimeMillis() - 600_000L
-        localMap.keys.toList().forEach { id ->
-            if (id !in remoteIds) {
-                val local = localMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localMap.remove(id)
-                }
+    }
+
+    private fun persistSoftDelete(id: String, now: Long) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.expenseDao().softDelete(id, now, now)
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, id, "DELETE", now)
+        } else {
+            StorePersistence.save(STORE_KEY, expenses.toList())
+        }
+    }
+
+    fun loadFromDisk() {
+        val loaded = if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.flushBlocking()
+            LocalDatabaseManager.db!!.expenseDao().getActiveAll().map { it.toDomain() }
+        } else {
+            StorePersistence.load<List<ExpItem>>(STORE_KEY).orEmpty()
         }
         expenses.clear()
-        expenses.addAll(localMap.values.sortedByDescending { it.date })
-        nextId.set((expenses.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
-        persist()
+        expenses.addAll(loaded.sortedByDescending { it.date })
+    }
+
+    fun mergeRemote(remote: List<ExpItem>) {
+        mergeRemoteDelta(remote, isFullPull = true)
+    }
+
+    fun mergeRemoteDelta(remote: List<ExpItem>, isFullPull: Boolean) {
+        val merged = DeltaMergeHelper.merge(
+            local = expenses.toList(),
+            remote = remote,
+            isFullPull = isFullPull,
+            idOf = { it.id },
+            updatedAtOf = { it.updatedAt },
+            deletedAtOf = { it.deletedAt }
+        )
+        expenses.clear()
+        expenses.addAll(merged.activeItems.sortedByDescending { it.date })
+        if (LocalDatabaseManager.isInitialized) {
+            val upserts = merged.upserted
+            val deletes = merged.deletedIds
+            val now = System.currentTimeMillis()
+            LocalDatabaseManager.runWriteAsync { db ->
+                if (upserts.isNotEmpty()) db.expenseDao().upsertAll(upserts.map { it.toEntity() })
+                deletes.forEach { id -> db.expenseDao().softDelete(id, now, now) }
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, expenses.toList())
+        }
     }
 
     private val defaultCategories = listOf("كهرباء", "رواتب", "نقل", "إيجار", "صيانة", "أخرى")
@@ -93,7 +132,7 @@ object ExpenseStore {
     val expenses = mutableStateListOf<ExpItem>()
 
     fun todayStr(): String {
-        val sdf = SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         return sdf.format(Date())
     }
 
@@ -117,9 +156,25 @@ object ExpenseStore {
         val clampedPaid = paid.min(amount)
         val due = (amount - clampedPaid).coerceAtLeast(BigDecimal.ZERO)
         val (status, statusLabel) = computeStatus(amount, clampedPaid)
-        val exp = ExpItem(nextId.getAndIncrement().toString(), todayStr(), category, notes, amount, clampedPaid, due, status, statusLabel, dueDate, paymentMethod, isRecurring, recurringFrequency, isVariableAmount = isVariableAmount)
+        val exp = ExpItem(
+            id = IdGenerator.newId(),
+            date = todayStr(),
+            category = category,
+            notes = notes,
+            amount = amount,
+            paid = clampedPaid,
+            due = due,
+            status = status,
+            statusLabel = statusLabel,
+            dueDate = dueDate,
+            paymentMethod = paymentMethod,
+            isRecurring = isRecurring,
+            recurringFrequency = recurringFrequency,
+            isVariableAmount = isVariableAmount,
+            updatedAt = System.currentTimeMillis()
+        )
         expenses.add(0, exp)
-        persist()
+        persistSingle(exp)
         SupabaseSyncService.upsertExpense(exp)
         return exp
     }
@@ -130,7 +185,7 @@ object ExpenseStore {
             val clampedPaid = paid.min(amount)
             val due = (amount - clampedPaid).coerceAtLeast(BigDecimal.ZERO)
             val (status, statusLabel) = computeStatus(amount, clampedPaid)
-            expenses[idx] = expenses[idx].copy(
+            val updated = expenses[idx].copy(
                 category = category, notes = notes,
                 amount = amount, paid = clampedPaid, due = due,
                 status = status, statusLabel = statusLabel,
@@ -139,8 +194,9 @@ object ExpenseStore {
                 isVariableAmount = isVariableAmount,
                 updatedAt = System.currentTimeMillis()
             )
-            persist()
-            SupabaseSyncService.upsertExpense(expenses[idx])
+            expenses[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertExpense(updated)
         }
     }
 
@@ -148,7 +204,11 @@ object ExpenseStore {
         val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return
         if (!PermissionPolicy.canDeleteExpense(role)) return
         val removed = expenses.removeAll { it.id == id }
-        if (removed) { persist(); SupabaseSyncService.deleteExpense(id) }
+        if (removed) {
+            val now = System.currentTimeMillis()
+            persistSoftDelete(id, now)
+            SupabaseSyncService.deleteExpense(id, now)
+        }
     }
 
     fun addPayment(id: String, paymentAmount: BigDecimal) {
@@ -159,9 +219,10 @@ object ExpenseStore {
             val newPaid = (exp.paid + paymentAmount).coerceAtMost(exp.amount)
             val newDue = (exp.amount - newPaid).coerceAtLeast(BigDecimal.ZERO)
             val (status, statusLabel) = computeStatus(exp.amount, newPaid)
-            expenses[idx] = exp.copy(paid = newPaid, due = newDue, status = status, statusLabel = statusLabel, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertExpense(expenses[idx])
+            val updated = exp.copy(paid = newPaid, due = newDue, status = status, statusLabel = statusLabel, updatedAt = System.currentTimeMillis())
+            expenses[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertExpense(updated)
         }
     }
 
@@ -169,9 +230,10 @@ object ExpenseStore {
     fun updateLastGenerated(id: String, date: String) {
         val idx = expenses.indexOfFirst { it.id == id }
         if (idx >= 0) {
-            expenses[idx] = expenses[idx].copy(lastGenerated = date, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertExpense(expenses[idx])
+            val updated = expenses[idx].copy(lastGenerated = date, updatedAt = System.currentTimeMillis())
+            expenses[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertExpense(updated)
         }
     }
 
@@ -179,12 +241,23 @@ object ExpenseStore {
     fun addGenerated(category: String, notes: String, amount: BigDecimal, date: String): ExpItem {
         val (status, statusLabel) = computeStatus(amount, BigDecimal.ZERO)
         val exp = ExpItem(
-            nextId.getAndIncrement().toString(), date, category, notes, amount,
-            BigDecimal.ZERO, amount, status, statusLabel,
-            "", "", false, ""
+            id = IdGenerator.newId(),
+            date = date,
+            category = category,
+            notes = notes,
+            amount = amount,
+            paid = BigDecimal.ZERO,
+            due = amount,
+            status = status,
+            statusLabel = statusLabel,
+            dueDate = "",
+            paymentMethod = "",
+            isRecurring = false,
+            recurringFrequency = "",
+            updatedAt = System.currentTimeMillis()
         )
         expenses.add(0, exp)
-        persist()
+        persistSingle(exp)
         SupabaseSyncService.upsertExpense(exp)
         return exp
     }
@@ -214,7 +287,6 @@ object ExpenseStore {
     fun lastMonthTotal(): BigDecimal {
         val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val cal = java.util.Calendar.getInstance()
-        val today = cal.time
         cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
         val thirtyAgo = cal.time
         cal.add(java.util.Calendar.DAY_OF_YEAR, -30)
@@ -228,7 +300,7 @@ object ExpenseStore {
     }
 
     fun pendingExpenses(): List<ExpItem> {
-        val sdf = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val today = java.util.Calendar.getInstance().apply {
             set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
             set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
@@ -246,7 +318,7 @@ object ExpenseStore {
 
     /** Smart expense alerts: upcoming + overdue expenses with severity */
     fun smartExpenseAlerts(reminderDays: Int = 3): List<SmartExpenseAlert> {
-        val sdf = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val today = java.util.Calendar.getInstance().apply {
             set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
             set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
@@ -286,34 +358,38 @@ object ExpenseStore {
 
     fun renameCategoryInExpenses(oldCategory: String, newCategory: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedItems = mutableListOf<ExpItem>()
         Snapshot.withMutableSnapshot {
             expenses.forEachIndexed { i, exp ->
                 if (exp.category == oldCategory) {
                     val updated = exp.copy(category = newCategory, updatedAt = now)
                     expenses[i] = updated
-                    SupabaseSyncService.upsertExpense(updated)
-                    changed = true
+                    updatedItems.add(updated)
                 }
             }
         }
-        if (changed) persist()
+        updatedItems.forEach {
+            persistSingle(it)
+            SupabaseSyncService.upsertExpense(it)
+        }
     }
 
     fun renamePaymentMethodInExpenses(oldMethod: String, newMethod: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedItems = mutableListOf<ExpItem>()
         Snapshot.withMutableSnapshot {
             expenses.forEachIndexed { i, exp ->
                 if (exp.safePaymentMethod == oldMethod) {
                     val updated = exp.copy(paymentMethod = newMethod, updatedAt = now)
                     expenses[i] = updated
-                    SupabaseSyncService.upsertExpense(updated)
-                    changed = true
+                    updatedItems.add(updated)
                 }
             }
         }
-        if (changed) persist()
+        updatedItems.forEach {
+            persistSingle(it)
+            SupabaseSyncService.upsertExpense(it)
+        }
     }
 
     /**

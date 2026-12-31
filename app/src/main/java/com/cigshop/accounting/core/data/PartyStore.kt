@@ -2,9 +2,13 @@ package com.cigshop.accounting.core.data
 
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.Snapshot
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
 import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.sync.DeltaMergeHelper
 import com.cigshop.accounting.core.sync.SupabaseSyncService
-import java.util.concurrent.atomic.AtomicInteger
+import java.math.BigDecimal
 
 data class Party(
     val id: String,
@@ -12,132 +16,172 @@ data class Party(
     val phone: String,
     val address: String,
     val type: PartyKind,
-    val creditLimit: java.math.BigDecimal? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val creditLimit: BigDecimal? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null
 ) {
-    val safeCreditLimit: java.math.BigDecimal get() = creditLimit ?: java.math.BigDecimal.ZERO
+    val safeCreditLimit: BigDecimal get() = creditLimit ?: BigDecimal.ZERO
 }
 
 enum class PartyKind { CUSTOMER, SUPPLIER }
 
 /**
- * In-memory shared store for customers and suppliers.
- * Accessible from any screen without DI (P0 simplicity).
+ * Shared store for customers and suppliers backed by Room SQLite.
  */
 object PartyStore {
-    private val nextId = AtomicInteger(20)
     private const val CUSTOMERS_KEY = "customers"
     private const val SUPPLIERS_KEY = "suppliers"
+    const val TABLE_NAME = "parties"
 
     fun persist() {
-        StorePersistence.save(CUSTOMERS_KEY, customers.toList())
-        StorePersistence.save(SUPPLIERS_KEY, suppliers.toList())
+        if (LocalDatabaseManager.isInitialized) {
+            val snapshot = customers.toList() + suppliers.toList()
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.partyDao().upsertAll(snapshot.map { it.toEntity() })
+            }
+        } else {
+            StorePersistence.save(CUSTOMERS_KEY, customers.toList())
+            StorePersistence.save(SUPPLIERS_KEY, suppliers.toList())
+        }
+    }
+
+    private fun persistSingle(party: Party, enqueue: Boolean = true) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.partyDao().upsert(party.toEntity())
+            }
+            if (enqueue) {
+                LocalDatabaseManager.enqueueOutbox(TABLE_NAME, party.id, "UPSERT", party.updatedAt)
+            }
+        } else {
+            StorePersistence.save(CUSTOMERS_KEY, customers.toList())
+            StorePersistence.save(SUPPLIERS_KEY, suppliers.toList())
+        }
+    }
+
+    private fun persistSoftDelete(id: String, now: Long) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.partyDao().softDelete(id, now, now)
+            }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, id, "DELETE", now)
+        } else {
+            StorePersistence.save(CUSTOMERS_KEY, customers.toList())
+            StorePersistence.save(SUPPLIERS_KEY, suppliers.toList())
+        }
     }
 
     /** Ensure default cash customer always exists. */
     fun ensureCashCustomer() {
         if (customers.none { it.name == "زبون نقدي" }) {
-            customers.add(0, Party("c0", "زبون نقدي", "", "", PartyKind.CUSTOMER))
-            persist()
+            val cash = Party("c0", "زبون نقدي", "", "", PartyKind.CUSTOMER, updatedAt = 0L)
+            customers.add(0, cash)
+            persistSingle(cash, enqueue = false)
         }
     }
 
     /** Ensure default cash supplier always exists. */
     fun ensureCashSupplier() {
         if (suppliers.none { it.name == "مورد نقدي" }) {
-            suppliers.add(0, Party("s0", "مورد نقدي", "", "", PartyKind.SUPPLIER))
-            persist()
+            val cash = Party("s0", "مورد نقدي", "", "", PartyKind.SUPPLIER, updatedAt = 0L)
+            suppliers.add(0, cash)
+            persistSingle(cash, enqueue = false)
         }
     }
 
     fun loadFromDisk() {
-        val savedCustomers = StorePersistence.load<List<Party>>(CUSTOMERS_KEY)
-        if (savedCustomers != null) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.flushBlocking()
+            val all = LocalDatabaseManager.db!!.partyDao().getActiveAll().map { it.toDomain() }
             customers.clear()
-            customers.addAll(savedCustomers)
-        }
-        val savedSuppliers = StorePersistence.load<List<Party>>(SUPPLIERS_KEY)
-        if (savedSuppliers != null) {
+            customers.addAll(all.filter { it.type == PartyKind.CUSTOMER })
             suppliers.clear()
-            suppliers.addAll(savedSuppliers)
+            suppliers.addAll(all.filter { it.type == PartyKind.SUPPLIER })
+        } else {
+            val savedCustomers = StorePersistence.load<List<Party>>(CUSTOMERS_KEY)
+            if (savedCustomers != null) {
+                customers.clear()
+                customers.addAll(savedCustomers)
+            }
+            val savedSuppliers = StorePersistence.load<List<Party>>(SUPPLIERS_KEY)
+            if (savedSuppliers != null) {
+                suppliers.clear()
+                suppliers.addAll(savedSuppliers)
+            }
         }
         ensureCashCustomer()
         ensureCashSupplier()
-        val maxCust = customers.mapNotNull { it.id.removePrefix("c").toIntOrNull() }.maxOrNull() ?: 0
-        val maxSupp = suppliers.mapNotNull { it.id.removePrefix("s").toIntOrNull() }.maxOrNull() ?: 0
-        nextId.set(maxOf(maxCust, maxSupp, nextId.get() - 1) + 1)
     }
 
-    /** Merge remote records using updatedAt timestamps to resolve conflicts */
     fun mergeRemote(remote: List<Party>) {
-        val localCustMap = customers.associateBy { it.id }.toMutableMap()
-        val localSuppMap = suppliers.associateBy { it.id }.toMutableMap()
-        val remoteIds = remote.map { it.id }.toSet()
-        for (item in remote) {
-            val map = if (item.type == PartyKind.CUSTOMER) localCustMap else localSuppMap
-            val local = map[item.id]
-            if (local == null || item.updatedAt >= local.updatedAt) {
-                map[item.id] = item
-            }
-        }
-        // Remove local records deleted on remote (zombie prevention)
-        val recentThreshold = System.currentTimeMillis() - 600_000L
-        localCustMap.keys.toList().forEach { id ->
-            if (id !in remoteIds && id != "c0") { // never delete cash customer
-                val local = localCustMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localCustMap.remove(id)
-                }
-            }
-        }
-        localSuppMap.keys.toList().forEach { id ->
-            if (id !in remoteIds) {
-                val local = localSuppMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localSuppMap.remove(id)
-                }
-            }
-        }
+        mergeRemoteDelta(remote, isFullPull = true)
+    }
+
+    fun mergeRemoteDelta(remote: List<Party>, isFullPull: Boolean) {
+        val merged = DeltaMergeHelper.merge(
+            local = customers.toList() + suppliers.toList(),
+            remote = remote,
+            isFullPull = isFullPull,
+            protectedIds = setOf("c0", "s0"),
+            idOf = { it.id },
+            updatedAtOf = { it.updatedAt },
+            deletedAtOf = { it.deletedAt }
+        )
         customers.clear()
-        customers.addAll(localCustMap.values)
+        customers.addAll(merged.activeItems.filter { it.type == PartyKind.CUSTOMER })
         suppliers.clear()
-        suppliers.addAll(localSuppMap.values)
-        // Ensure cash customer/supplier exists
+        suppliers.addAll(merged.activeItems.filter { it.type == PartyKind.SUPPLIER })
         ensureCashCustomer()
         ensureCashSupplier()
-        val maxCust = customers.mapNotNull { it.id.removePrefix("c").toIntOrNull() }.maxOrNull() ?: 0
-        val maxSupp = suppliers.mapNotNull { it.id.removePrefix("s").toIntOrNull() }.maxOrNull() ?: 0
-        nextId.set(maxOf(maxCust, maxSupp, nextId.get() - 1) + 1)
-        persist()
+
+        if (LocalDatabaseManager.isInitialized) {
+            val upserts = merged.upserted
+            val deletes = merged.deletedIds
+            val now = System.currentTimeMillis()
+            LocalDatabaseManager.runWriteAsync { db ->
+                if (upserts.isNotEmpty()) db.partyDao().upsertAll(upserts.map { it.toEntity() })
+                deletes.forEach { id -> db.partyDao().softDelete(id, now, now) }
+            }
+        } else {
+            StorePersistence.save(CUSTOMERS_KEY, customers.toList())
+            StorePersistence.save(SUPPLIERS_KEY, suppliers.toList())
+        }
     }
 
     val customers = mutableStateListOf<Party>()
 
     val suppliers = mutableStateListOf<Party>()
 
-    fun addCustomer(name: String, phone: String, address: String, creditLimit: java.math.BigDecimal = java.math.BigDecimal.ZERO): Party {
-        val p = Party("c${nextId.getAndIncrement()}", name, phone, address, PartyKind.CUSTOMER, creditLimit)
+    fun addCustomer(name: String, phone: String, address: String, creditLimit: BigDecimal = BigDecimal.ZERO): Party {
+        val p = Party(IdGenerator.newId("c"), name, phone, address, PartyKind.CUSTOMER, creditLimit, System.currentTimeMillis())
         customers.add(p)
-        persist()
+        persistSingle(p)
         SupabaseSyncService.upsertParty(p)
         return p
     }
 
     fun addSupplier(name: String, phone: String, address: String): Party {
-        val p = Party("s${nextId.getAndIncrement()}", name, phone, address, PartyKind.SUPPLIER)
+        val p = Party(IdGenerator.newId("s"), name, phone, address, PartyKind.SUPPLIER, updatedAt = System.currentTimeMillis())
         suppliers.add(p)
-        persist()
+        persistSingle(p)
         SupabaseSyncService.upsertParty(p)
         return p
     }
 
-    fun updateCustomer(id: String, name: String, phone: String, address: String, creditLimit: java.math.BigDecimal = java.math.BigDecimal.ZERO) {
+    fun updateCustomer(id: String, name: String, phone: String, address: String, creditLimit: BigDecimal = BigDecimal.ZERO) {
         val idx = customers.indexOfFirst { it.id == id }
         if (idx >= 0) {
             val oldName = customers[idx].name
-            customers[idx] = customers[idx].copy(name = name, phone = phone, address = address, creditLimit = creditLimit, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertParty(customers[idx])
+            val updated = customers[idx].copy(
+                name = name,
+                phone = phone,
+                address = address,
+                creditLimit = creditLimit,
+                updatedAt = System.currentTimeMillis()
+            )
+            customers[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertParty(updated)
             if (oldName != name) {
                 renamePartyInTransactions(oldName, name)
             }
@@ -148,9 +192,15 @@ object PartyStore {
         val idx = suppliers.indexOfFirst { it.id == id }
         if (idx >= 0) {
             val oldName = suppliers[idx].name
-            suppliers[idx] = suppliers[idx].copy(name = name, phone = phone, address = address, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertParty(suppliers[idx])
+            val updated = suppliers[idx].copy(
+                name = name,
+                phone = phone,
+                address = address,
+                updatedAt = System.currentTimeMillis()
+            )
+            suppliers[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertParty(updated)
             if (oldName != name) {
                 renamePartyInTransactions(oldName, name)
             }
@@ -159,24 +209,46 @@ object PartyStore {
 
     private fun renamePartyInTransactions(oldName: String, newName: String) {
         val now = System.currentTimeMillis()
+        val updatedTxs = mutableListOf<TxItem>()
+        val updatedPays = mutableListOf<PaymentRecord>()
         Snapshot.withMutableSnapshot {
             TransactionStore.transactions.forEachIndexed { i, tx ->
                 if (tx.party == oldName) {
                     val updated = tx.copy(party = newName, updatedAt = now)
                     TransactionStore.transactions[i] = updated
-                    SupabaseSyncService.upsertTransaction(updated)
+                    updatedTxs.add(updated)
                 }
             }
             PaymentStore.payments.forEachIndexed { i, p ->
                 if (p.partyName == oldName) {
                     val updated = p.copy(partyName = newName, updatedAt = now)
                     PaymentStore.payments[i] = updated
-                    SupabaseSyncService.upsertPayment(updated)
+                    updatedPays.add(updated)
                 }
             }
         }
-        TransactionStore.persist()
-        PaymentStore.persist()
+        updatedTxs.forEach { SupabaseSyncService.upsertTransaction(it) }
+        updatedPays.forEach { SupabaseSyncService.upsertPayment(it) }
+        if (updatedTxs.isNotEmpty()) {
+            if (LocalDatabaseManager.isInitialized) {
+                LocalDatabaseManager.runWriteAsync { db ->
+                    db.transactionDao().upsertAll(updatedTxs.map { it.toEntity() })
+                }
+                updatedTxs.forEach { LocalDatabaseManager.enqueueOutbox(TransactionStore.TABLE_NAME, it.id, "UPSERT", it.updatedAt) }
+            } else {
+                TransactionStore.persist()
+            }
+        }
+        if (updatedPays.isNotEmpty()) {
+            if (LocalDatabaseManager.isInitialized) {
+                LocalDatabaseManager.runWriteAsync { db ->
+                    db.paymentDao().upsertAll(updatedPays.map { it.toEntity() })
+                }
+                updatedPays.forEach { LocalDatabaseManager.enqueueOutbox(PaymentStore.TABLE_NAME, it.id, "UPSERT", it.updatedAt) }
+            } else {
+                PaymentStore.persist()
+            }
+        }
     }
 
     fun removeCustomer(id: String): Boolean {
@@ -186,19 +258,22 @@ object PartyStore {
         val hasPayments = PaymentStore.payments.any { it.partyName == customer.name }
         if (hasTransactions || hasPayments) return false
         customers.removeAll { it.id == id }
-        persist()
-        SupabaseSyncService.deleteParty(id)
+        val now = System.currentTimeMillis()
+        persistSoftDelete(id, now)
+        SupabaseSyncService.deleteParty(id, now)
         return true
     }
 
     fun removeSupplier(id: String): Boolean {
+        if (id == "s0") return false
         val supplier = suppliers.firstOrNull { it.id == id } ?: return false
         val hasTransactions = TransactionStore.transactions.any { it.party == supplier.name }
         val hasPayments = PaymentStore.payments.any { it.partyName == supplier.name }
         if (hasTransactions || hasPayments) return false
         suppliers.removeAll { it.id == id }
-        persist()
-        SupabaseSyncService.deleteParty(id)
+        val now = System.currentTimeMillis()
+        persistSoftDelete(id, now)
+        SupabaseSyncService.deleteParty(id, now)
         return true
     }
 }

@@ -60,6 +60,7 @@ class MainActivity : FragmentActivity() {
         PartyStore.loadFromDisk()
         PaymentStore.loadFromDisk()
         AuditLogStore.loadFromDisk()
+        com.cigshop.accounting.core.data.DeliveryStore.loadFromDisk()
         val startState = UserAccountStore.loadFromDisk() ?: AuthStartState.HAS_USERS
 
         // Load subscription cache

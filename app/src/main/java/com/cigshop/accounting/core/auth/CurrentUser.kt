@@ -55,7 +55,8 @@ object CurrentUser {
         com.cigshop.accounting.core.data.PaymentStore.payments.clear()
         com.cigshop.accounting.core.data.AuditLogStore.entries.clear()
         com.cigshop.accounting.core.data.DeliveryStore.deliveries.clear()
-        // Delete disk files so a new user cannot see previous user's data on next load
+        // Delete disk files & Room SQLite tables so a new user cannot see previous user's data on next load
+        com.cigshop.accounting.core.db.LocalDatabaseManager.clearAllData()
         com.cigshop.accounting.core.persistence.StorePersistence.clearAllExceptUsers()
         // Re-create default cash customer
         com.cigshop.accounting.core.data.PartyStore.ensureCashCustomer()

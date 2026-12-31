@@ -12,8 +12,8 @@
 
 ## Supabase المتاح حالياً
 
-- **URL:** `https://fazkschktvqzvcvgtmrw.supabase.co`
-- **Key:** `sb_publishable_GoK1CH8wMRl0euD5edPfyw_30a2a6gq`
+- **URL:** `https://YOUR_PROJECT_REF.supabase.co`
+- **Key:** `YOUR_SUPABASE_PUBLISHABLE_KEY`
 - **الجداول الموجودة:** transactions, expenses, products, parties, payments, deliveries, users, audit_log, app_sync
 - **التعرف على المستخدم:** حقل `phone` في جدول `users`
 
@@ -160,8 +160,8 @@ export default defineConfig({
 ```js
 import { createClient } from '@supabase/supabase-js'
 
-const supabaseUrl = 'https://fazkschktvqzvcvgtmrw.supabase.co'
-const supabaseKey = 'sb_publishable_GoK1CH8wMRl0euD5edPfyw_30a2a6gq'
+const supabaseUrl = 'https://YOUR_PROJECT_REF.supabase.co'
+const supabaseKey = 'YOUR_SUPABASE_PUBLISHABLE_KEY'
 
 export const supabase = createClient(supabaseUrl, supabaseKey)
 ```

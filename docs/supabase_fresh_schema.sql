@@ -100,6 +100,7 @@ CREATE TABLE public.transactions (
     discount_value   text NOT NULL DEFAULT '0',
     tax_percent      text NOT NULL DEFAULT '0',
     updated_at       bigint NOT NULL DEFAULT 0,
+    deleted_at       bigint DEFAULT NULL,
     owner_phone      text NOT NULL DEFAULT '',
     owner_uid        uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -118,6 +119,7 @@ CREATE TABLE public.transaction_line_items (
     offer_saving text NOT NULL DEFAULT '0',
     cost_at_sale text NOT NULL DEFAULT '0',
     updated_at   bigint NOT NULL DEFAULT 0,
+    deleted_at   bigint DEFAULT NULL,
     owner_phone  text NOT NULL DEFAULT '',
     owner_uid    uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -141,6 +143,7 @@ CREATE TABLE public.expenses (
     last_generated       text,
     is_variable_amount   boolean NOT NULL DEFAULT false,
     updated_at           bigint NOT NULL DEFAULT 0,
+    deleted_at           bigint DEFAULT NULL,
     owner_phone          text NOT NULL DEFAULT '',
     owner_uid            uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -165,6 +168,7 @@ CREATE TABLE public.products (
     image_url      text,
     extra_barcodes text,
     updated_at     bigint NOT NULL DEFAULT 0,
+    deleted_at     bigint DEFAULT NULL,
     owner_phone    text NOT NULL DEFAULT '',
     owner_uid      uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -179,6 +183,7 @@ CREATE TABLE public.parties (
     type         text NOT NULL DEFAULT 'CUSTOMER',
     credit_limit text NOT NULL DEFAULT '0',
     updated_at   bigint NOT NULL DEFAULT 0,
+    deleted_at   bigint DEFAULT NULL,
     owner_phone  text NOT NULL DEFAULT '',
     owner_uid    uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -194,6 +199,7 @@ CREATE TABLE public.payments (
     notes       text NOT NULL DEFAULT '',
     tx_id       text,
     updated_at  bigint NOT NULL DEFAULT 0,
+    deleted_at  bigint DEFAULT NULL,
     owner_phone text NOT NULL DEFAULT '',
     owner_uid   uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -213,6 +219,7 @@ CREATE TABLE public.deliveries (
     notes           text NOT NULL DEFAULT '',
     transaction_id  text,
     updated_at      bigint NOT NULL DEFAULT 0,
+    deleted_at      bigint DEFAULT NULL,
     owner_phone     text NOT NULL DEFAULT '',
     owner_uid       uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -227,6 +234,7 @@ CREATE TABLE public.delivery_line_items (
     quantity     bigint NOT NULL DEFAULT 0,
     unit         text NOT NULL DEFAULT '',
     updated_at   bigint NOT NULL DEFAULT 0,
+    deleted_at   bigint DEFAULT NULL,
     owner_phone  text NOT NULL DEFAULT '',
     owner_uid    uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
@@ -242,9 +250,18 @@ CREATE TABLE public.audit_log (
     target      text NOT NULL DEFAULT '',
     details     text NOT NULL DEFAULT '',
     updated_at  bigint NOT NULL DEFAULT 0,
+    deleted_at  bigint DEFAULT NULL,
     owner_phone text NOT NULL DEFAULT '',
     owner_uid   uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
+);
+
+-- shop_settings (per-tenant settings sync)
+CREATE TABLE public.shop_settings (
+    owner_uid   uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE DEFAULT public.current_tenant_uid(),
+    owner_phone text NOT NULL DEFAULT '',
+    data        jsonb NOT NULL DEFAULT '{}'::jsonb,
+    updated_at  bigint NOT NULL DEFAULT 0
 );
 
 -- app_sync (optional backup blob)
@@ -351,6 +368,7 @@ ALTER TABLE public.payments               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.deliveries             ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.delivery_line_items    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_log              ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shop_settings          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_sync               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.subscriptions          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications          ENABLE ROW LEVEL SECURITY;
@@ -371,6 +389,7 @@ REVOKE ALL ON TABLE public.payments               FROM anon;
 REVOKE ALL ON TABLE public.deliveries             FROM anon;
 REVOKE ALL ON TABLE public.delivery_line_items    FROM anon;
 REVOKE ALL ON TABLE public.audit_log              FROM anon;
+REVOKE ALL ON TABLE public.shop_settings          FROM anon;
 REVOKE ALL ON TABLE public.app_sync               FROM anon;
 REVOKE ALL ON TABLE public.subscriptions          FROM anon;
 REVOKE ALL ON TABLE public.notifications          FROM anon;
@@ -589,6 +608,11 @@ CREATE POLICY audit_log_owner_or_admin_all
     USING (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()))
     WITH CHECK (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()));
 
+CREATE POLICY shop_settings_owner_or_admin_all
+    ON public.shop_settings FOR ALL TO authenticated
+    USING (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()))
+    WITH CHECK (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()));
+
 CREATE POLICY app_sync_owner_or_admin_all
     ON public.app_sync FOR ALL TO authenticated
     USING (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()))
@@ -599,22 +623,31 @@ CREATE UNIQUE INDEX idx_users_phone_unique        ON public.users(phone) WHERE p
 CREATE INDEX idx_users_owner_uid                  ON public.users(owner_uid);
 CREATE INDEX idx_transactions_owner               ON public.transactions(owner_phone);
 CREATE INDEX idx_transactions_owner_uid           ON public.transactions(owner_uid);
+CREATE INDEX idx_transactions_owner_updated       ON public.transactions(owner_uid, updated_at);
 CREATE INDEX idx_tx_line_items_owner              ON public.transaction_line_items(owner_phone);
 CREATE INDEX idx_tx_line_items_owner_uid          ON public.transaction_line_items(owner_uid);
+CREATE INDEX idx_transaction_line_items_owner_updated ON public.transaction_line_items(owner_uid, updated_at);
 CREATE INDEX idx_expenses_owner                   ON public.expenses(owner_phone);
 CREATE INDEX idx_expenses_owner_uid               ON public.expenses(owner_uid);
+CREATE INDEX idx_expenses_owner_updated           ON public.expenses(owner_uid, updated_at);
 CREATE INDEX idx_products_owner                   ON public.products(owner_phone);
 CREATE INDEX idx_products_owner_uid               ON public.products(owner_uid);
+CREATE INDEX idx_products_owner_updated           ON public.products(owner_uid, updated_at);
 CREATE INDEX idx_parties_owner                    ON public.parties(owner_phone);
 CREATE INDEX idx_parties_owner_uid                ON public.parties(owner_uid);
+CREATE INDEX idx_parties_owner_updated            ON public.parties(owner_uid, updated_at);
 CREATE INDEX idx_payments_owner                   ON public.payments(owner_phone);
 CREATE INDEX idx_payments_owner_uid               ON public.payments(owner_uid);
+CREATE INDEX idx_payments_owner_updated           ON public.payments(owner_uid, updated_at);
 CREATE INDEX idx_deliveries_owner                 ON public.deliveries(owner_phone);
 CREATE INDEX idx_deliveries_owner_uid             ON public.deliveries(owner_uid);
+CREATE INDEX idx_deliveries_owner_updated         ON public.deliveries(owner_uid, updated_at);
 CREATE INDEX idx_delivery_items_owner             ON public.delivery_line_items(owner_phone);
 CREATE INDEX idx_delivery_items_owner_uid         ON public.delivery_line_items(owner_uid);
+CREATE INDEX idx_delivery_line_items_owner_updated ON public.delivery_line_items(owner_uid, updated_at);
 CREATE INDEX idx_audit_log_owner                  ON public.audit_log(owner_phone);
 CREATE INDEX idx_audit_log_owner_uid              ON public.audit_log(owner_uid);
+CREATE INDEX idx_audit_log_owner_updated          ON public.audit_log(owner_uid, updated_at);
 CREATE INDEX idx_subscriptions_phone              ON public.subscriptions(user_phone);
 CREATE INDEX idx_subscriptions_owner_uid          ON public.subscriptions(owner_uid);
 CREATE INDEX idx_notifications_phone              ON public.notifications(target_phone);

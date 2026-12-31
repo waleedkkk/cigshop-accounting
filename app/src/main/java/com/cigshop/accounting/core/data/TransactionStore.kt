@@ -2,20 +2,23 @@ package com.cigshop.accounting.core.data
 
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.Snapshot
+import com.cigshop.accounting.core.auth.CurrentUser
+import com.cigshop.accounting.core.db.EntityMappers.toDomain
+import com.cigshop.accounting.core.db.EntityMappers.toEntity
+import com.cigshop.accounting.core.db.LocalDatabaseManager
+import com.cigshop.accounting.core.model.Role
+import com.cigshop.accounting.core.persistence.StorePersistence
+import com.cigshop.accounting.core.security.PermissionPolicy
+import com.cigshop.accounting.core.sync.DeltaMergeHelper
+import com.cigshop.accounting.core.sync.SupabaseSyncService
+import com.cigshop.accounting.ui.components.CustomDateHolder
 import com.cigshop.accounting.ui.components.DateFilter
 import com.cigshop.accounting.ui.components.isWithinDays
-import com.cigshop.accounting.ui.components.CustomDateHolder
 import com.cigshop.accounting.ui.components.matchesDate
 import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.cigshop.accounting.core.persistence.StorePersistence
-import com.cigshop.accounting.core.sync.SupabaseSyncService
-import com.cigshop.accounting.core.auth.CurrentUser
-import com.cigshop.accounting.core.model.Role
-import com.cigshop.accounting.core.security.PermissionPolicy
-import java.util.concurrent.atomic.AtomicInteger
 
 enum class AlertSeverity { HIGH, MEDIUM, LOW }
 
@@ -59,8 +62,9 @@ data class TxItem(
     val updatedAt: Long = System.currentTimeMillis(),
     val discountType: String = "",
     val discountValue: BigDecimal = BigDecimal.ZERO,
-    val taxPercent: BigDecimal = BigDecimal.ZERO
-){
+    val taxPercent: BigDecimal = BigDecimal.ZERO,
+    val deletedAt: Long? = null
+) {
     val safeLineItems: List<TxLineItem> get() = lineItems ?: emptyList()
     val safePaymentMethod: String get() = paymentMethod ?: ""
     val safeDueDate: String get() = dueDate ?: ""
@@ -68,51 +72,84 @@ data class TxItem(
 }
 
 object TransactionStore {
-    private val nextId = AtomicInteger(20)
     private const val STORE_KEY = "transactions"
+    const val TABLE_NAME = "transactions"
     private val dateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.US)
 
     /** Parse dd/MM/yyyy to epoch millis for correct chronological sorting */
     private fun parseDate(dateStr: String): Long =
         try { dateFmt.parse(dateStr)?.time ?: 0L } catch (_: Exception) { 0L }
 
-    fun persist() { StorePersistence.save(STORE_KEY, transactions.toList()) }
-
-    fun loadFromDisk() {
-        val saved = StorePersistence.load<List<TxItem>>(STORE_KEY)
-        if (saved != null) {
-            transactions.clear()
-            transactions.addAll(saved)
-            nextId.set((transactions.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
+    fun persist() {
+        if (LocalDatabaseManager.isInitialized) {
+            val snapshot = transactions.toList()
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.transactionDao().upsertAll(snapshot.map { it.toEntity() })
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, transactions.toList())
         }
     }
 
-    /** Merge remote records using timestamp-based conflict resolution */
-    fun mergeRemote(remote: List<TxItem>) {
-        val localMap = transactions.associateBy { it.id }.toMutableMap()
-        val remoteMap = remote.associateBy { it.id }
-        // Add/update: remote wins if newer or same age
-        for ((id, remoteItem) in remoteMap) {
-            val localItem = localMap[id]
-            if (localItem == null || remoteItem.updatedAt >= localItem.updatedAt) {
-                localMap[id] = remoteItem
+    private fun persistSingle(tx: TxItem) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.transactionDao().upsert(tx.toEntity())
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, tx.id, "UPSERT", tx.updatedAt)
+        } else {
+            StorePersistence.save(STORE_KEY, transactions.toList())
         }
-        // Remove local records deleted on remote (zombie prevention)
-        // Keep records created in the last 10 minutes that haven't been pushed yet
-        val recentThreshold = System.currentTimeMillis() - 600_000L
-        localMap.keys.toList().forEach { id ->
-            if (id !in remoteMap) {
-                val local = localMap[id]
-                if (local != null && local.updatedAt < recentThreshold) {
-                    localMap.remove(id)
-                }
+    }
+
+    private fun persistSoftDelete(id: String, now: Long) {
+        if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.runWriteAsync { db ->
+                db.transactionDao().softDelete(id, now, now)
             }
+            LocalDatabaseManager.enqueueOutbox(TABLE_NAME, id, "DELETE", now)
+        } else {
+            StorePersistence.save(STORE_KEY, transactions.toList())
+        }
+    }
+
+    fun loadFromDisk() {
+        val loaded = if (LocalDatabaseManager.isInitialized) {
+            LocalDatabaseManager.flushBlocking()
+            LocalDatabaseManager.db!!.transactionDao().getActiveAll().map { it.toDomain() }
+        } else {
+            StorePersistence.load<List<TxItem>>(STORE_KEY).orEmpty()
         }
         transactions.clear()
-        transactions.addAll(localMap.values.sortedByDescending { parseDate(it.date) })
-        nextId.set((transactions.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0) + 1)
-        persist()
+        transactions.addAll(loaded.sortedByDescending { parseDate(it.date) })
+    }
+
+    fun mergeRemote(remote: List<TxItem>) {
+        mergeRemoteDelta(remote, isFullPull = true)
+    }
+
+    fun mergeRemoteDelta(remote: List<TxItem>, isFullPull: Boolean) {
+        val merged = DeltaMergeHelper.merge(
+            local = transactions.toList(),
+            remote = remote,
+            isFullPull = isFullPull,
+            idOf = { it.id },
+            updatedAtOf = { it.updatedAt },
+            deletedAtOf = { it.deletedAt }
+        )
+        transactions.clear()
+        transactions.addAll(merged.activeItems.sortedByDescending { parseDate(it.date) })
+        if (LocalDatabaseManager.isInitialized) {
+            val upserts = merged.upserted
+            val deletes = merged.deletedIds
+            val now = System.currentTimeMillis()
+            LocalDatabaseManager.runWriteAsync { db ->
+                if (upserts.isNotEmpty()) db.transactionDao().upsertAll(upserts.map { it.toEntity() })
+                deletes.forEach { id -> db.transactionDao().softDelete(id, now, now) }
+            }
+        } else {
+            StorePersistence.save(STORE_KEY, transactions.toList())
+        }
     }
 
     val transactions = mutableStateListOf<TxItem>()
@@ -134,13 +171,9 @@ object TransactionStore {
     }
 
     private fun isCustomerParty(partyName: String): Boolean {
-        // Check current party list first
         if (PartyStore.customers.any { it.name == partyName }) return true
         if (PartyStore.suppliers.any { it.name == partyName }) return false
-        // Fallback: check if this party has sale transactions (customer) or purchase transactions (supplier)
-        val hasSales = transactions.any { it.party == partyName && it.type == "بيع" }
-        if (hasSales) return true
-        return false
+        return transactions.any { it.party == partyName && it.type == "بيع" }
     }
 
     fun add(party: String, type: String, subtotal: BigDecimal, paid: BigDecimal, lineItems: List<TxLineItem> = emptyList(), discount: BigDecimal = BigDecimal.ZERO, taxPercent: BigDecimal = BigDecimal.ZERO, paymentMethod: String = "", dueDate: String = "", discountType: String = "", discountValue: BigDecimal = BigDecimal.ZERO): TxItem {
@@ -170,9 +203,28 @@ object TransactionStore {
                 }
             }
         }
-        val tx = TxItem(nextId.getAndIncrement().toString(), todayStr(), party, type, subtotal, discount, tax, total, clampedPaid, due, status, statusLabel, enrichedItems, paymentMethod, dueDate, updatedAt = System.currentTimeMillis(), discountType = discountType, discountValue = discountValue, taxPercent = taxPercent)
+        val tx = TxItem(
+            id = IdGenerator.newId(),
+            date = todayStr(),
+            party = party,
+            type = type,
+            subtotal = subtotal,
+            discount = discount,
+            tax = tax,
+            total = total,
+            paid = clampedPaid,
+            due = due,
+            status = status,
+            statusLabel = statusLabel,
+            lineItems = enrichedItems,
+            paymentMethod = paymentMethod,
+            dueDate = dueDate,
+            updatedAt = System.currentTimeMillis(),
+            discountType = discountType,
+            discountValue = discountValue,
+            taxPercent = taxPercent
+        )
         transactions.add(0, tx)
-        // Adjust stock based on transaction type
         enrichedItems.forEach { li ->
             val delta = when (type) {
                 "بيع" -> -li.quantity
@@ -187,7 +239,7 @@ object TransactionStore {
                 InventoryStore.updateCostPrice(li.productId, li.unitPrice, li.quantity)
             }
         }
-        persist()
+        persistSingle(tx)
         SupabaseSyncService.upsertTransaction(tx)
         return tx
     }
@@ -209,10 +261,8 @@ object TransactionStore {
             oldTx.safeLineItems.forEach { li ->
                 val reverseDelta = when (oldTx.type) {
                     "بيع" -> li.quantity
-                    "مرتجع" -> {
-                        if (isCustomerParty(oldTx.party)) -li.quantity else li.quantity
-                    }
-                    else -> -li.quantity // شراء
+                    "مرتجع" -> if (isCustomerParty(oldTx.party)) -li.quantity else li.quantity
+                    else -> -li.quantity
                 }
                 InventoryStore.adjustStock(li.productId, reverseDelta)
             }
@@ -221,10 +271,8 @@ object TransactionStore {
             newLineItems.forEach { li ->
                 val delta = when (type) {
                     "بيع" -> -li.quantity
-                    "مرتجع" -> {
-                        if (isCustomerParty(party)) li.quantity else -li.quantity
-                    }
-                    else -> li.quantity // شراء
+                    "مرتجع" -> if (isCustomerParty(party)) li.quantity else -li.quantity
+                    else -> li.quantity
                 }
                 InventoryStore.adjustStock(li.productId, delta)
                 if (type == "شراء") {
@@ -238,7 +286,7 @@ object TransactionStore {
             val clampedPaid = paid.min(total)
             val due = (total - clampedPaid).coerceAtLeast(BigDecimal.ZERO)
             val (status, statusLabel) = computeStatus(total, clampedPaid)
-            transactions[idx] = oldTx.copy(
+            val updated = oldTx.copy(
                 party = party, type = type, subtotal = subtotal, discount = discount, tax = tax, total = total, paid = clampedPaid,
                 due = due, status = status, statusLabel = statusLabel,
                 lineItems = newLineItems,
@@ -246,8 +294,9 @@ object TransactionStore {
                 taxPercent = taxPercent,
                 updatedAt = System.currentTimeMillis()
             )
-            persist()
-            SupabaseSyncService.upsertTransaction(transactions[idx])
+            transactions[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertTransaction(updated)
         }
     }
 
@@ -264,10 +313,10 @@ object TransactionStore {
             val (status, statusLabel) = computeStatus(tx.total, newPaid)
             val record = TxPaymentEntry(todayStr(), clamped)
             val history = tx.safePaymentHistory + record
-            transactions[idx] = tx.copy(paid = newPaid, due = newDue, status = status, statusLabel = statusLabel, paymentHistory = history, updatedAt = System.currentTimeMillis())
-            persist()
-            SupabaseSyncService.upsertTransaction(transactions[idx])
-            // Automatically record in PaymentStore for consistent payment history
+            val updated = tx.copy(paid = newPaid, due = newDue, status = status, statusLabel = statusLabel, paymentHistory = history, updatedAt = System.currentTimeMillis())
+            transactions[idx] = updated
+            persistSingle(updated)
+            SupabaseSyncService.upsertTransaction(updated)
             val method = paymentMethod.ifBlank { tx.paymentMethod?.ifBlank { "نقدي" } ?: "نقدي" }
             PaymentStore.add(tx.party, clamped, method, notes, id)
         }
@@ -277,23 +326,20 @@ object TransactionStore {
         val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return
         if (!PermissionPolicy.canDeleteTransaction(role)) return
         val tx = transactions.firstOrNull { it.id == id } ?: return
-        // Reverse stock: sales added stock back, purchases remove it
         tx.safeLineItems.forEach { li ->
             val reverseDelta = when (tx.type) {
-                "بيع" -> li.quantity              // sold items return to stock
-                "مرتجع" -> {
-                    val isCustomer = isCustomerParty(tx.party)
-                    if (isCustomer) -li.quantity else li.quantity
-                }
-                else -> -li.quantity               // purchased items removed from stock
+                "بيع" -> li.quantity
+                "مرتجع" -> if (isCustomerParty(tx.party)) -li.quantity else li.quantity
+                else -> -li.quantity
             }
             InventoryStore.adjustStock(li.productId, reverseDelta)
         }
         transactions.removeAll { it.id == id }
         PaymentStore.removeByTxId(id)
         DeliveryStore.clearTransactionRef(id)
-        persist()
-        SupabaseSyncService.deleteTransaction(id)
+        val now = System.currentTimeMillis()
+        persistSoftDelete(id, now)
+        SupabaseSyncService.deleteTransaction(id, now, tx.safeLineItems)
     }
 
     fun filteredByDate(filter: DateFilter): List<TxItem> {
@@ -317,9 +363,9 @@ object TransactionStore {
         val isSupplier = PartyStore.suppliers.any { it.name.trim() == partyName.trim() }
         return forParty(partyName).fold(BigDecimal.ZERO) { acc, t ->
             when {
-                t.type == "مرتجع" -> acc - t.due  // returns reduce debt for both party types
-                t.type == "شراء" && isSupplier -> acc + t.due  // supplier purchase = we owe them
-                t.type == "بيع" && !isSupplier -> acc + t.due  // customer sale = they owe us
+                t.type == "مرتجع" -> acc - t.due
+                t.type == "شراء" && isSupplier -> acc + t.due
+                t.type == "بيع" && !isSupplier -> acc + t.due
                 else -> acc
             }
         }
@@ -327,19 +373,22 @@ object TransactionStore {
 
     fun renamePaymentMethodInTransactions(oldMethod: String, newMethod: String) {
         val now = System.currentTimeMillis()
-        var changed = false
+        val updatedItems = mutableListOf<TxItem>()
         Snapshot.withMutableSnapshot {
             transactions.forEachIndexed { i, tx ->
                 if (tx.safePaymentMethod == oldMethod) {
                     val updated = tx.copy(paymentMethod = newMethod, updatedAt = now)
                     transactions[i] = updated
-                    SupabaseSyncService.upsertTransaction(updated)
-                    changed = true
+                    updatedItems.add(updated)
                 }
             }
         }
-        if (changed) persist()
+        updatedItems.forEach {
+            persistSingle(it)
+            SupabaseSyncService.upsertTransaction(it)
+        }
     }
+
     fun todaySales(): BigDecimal {
         val today = todayStr()
         val sales = transactions.filter { it.type == "بيع" && it.date == today }.fold(BigDecimal.ZERO) { acc, t -> acc + t.total }
@@ -357,19 +406,15 @@ object TransactionStore {
     fun todayPurchasesPaid(): BigDecimal {
         val today = todayStr()
         val purchasesPaid = transactions.filter { it.type == "شراء" && it.date == today }.fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
-        // Subtract supplier returns received (already counted in collections as incoming)
         val supplierReturnsPaid = transactions.filter { it.type == "مرتجع" && it.date == today }
             .filter { t -> PartyStore.suppliers.any { it.name == t.party } }
             .fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
-        // Customer returns are already subtracted from collections, don't double-count here
         return (purchasesPaid - supplierReturnsPaid).coerceAtLeast(BigDecimal.ZERO)
     }
 
     fun todayCollections(): BigDecimal {
         val today = todayStr()
-        // Sales cash received from transactions created today
         val salesPaid = transactions.filter { it.type == "بيع" && it.date == today }.fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
-        // Later payments made today on older sale transactions
         val laterPayments = transactions.filter { it.type == "بيع" && it.date != today }
             .flatMap { it.safePaymentHistory }
             .filter { it.date == today }
@@ -377,7 +422,6 @@ object TransactionStore {
         val supplierReturnsPaid = transactions.filter { it.type == "مرتجع" && it.date == today }
             .filter { t -> PartyStore.suppliers.any { it.name == t.party } }
             .fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
-        // Customer returns = refunds paid out (money going out)
         val customerReturnsPaid = transactions.filter { it.type == "مرتجع" && it.date == today }
             .filter { t -> PartyStore.customers.any { it.name == t.party } }
             .fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
@@ -407,7 +451,7 @@ object TransactionStore {
         transactions.filter { it.type == "شراء" && it.due > BigDecimal.ZERO }.map { it.party }.distinct().size
 
     fun overdueAlerts(): List<Pair<String, BigDecimal>> {
-        val sdf = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val today = java.util.Calendar.getInstance().apply {
             set(java.util.Calendar.HOUR_OF_DAY, 0)
             set(java.util.Calendar.MINUTE, 0)
@@ -438,7 +482,7 @@ object TransactionStore {
     )
 
     fun smartDebtAlerts(reminderDays: Int = 3): List<SmartDebtAlert> {
-        val sdf = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val today = java.util.Calendar.getInstance().apply {
             set(java.util.Calendar.HOUR_OF_DAY, 0)
             set(java.util.Calendar.MINUTE, 0)
@@ -473,10 +517,6 @@ object TransactionStore {
             .sortedWith(compareBy<SmartDebtAlert> { it.severity.ordinal }.reversed().thenByDescending { it.amount })
     }
 
-    /**
-     * Returns last N days of sales and purchases totals for charting.
-     * Result: List of Triple(dayLabel, salesTotal, purchasesTotal) sorted oldest→newest
-     */
     fun dailyTotalsLastNDays(n: Int = 7): List<Triple<String, BigDecimal, BigDecimal>> {
         val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val labelSdf = SimpleDateFormat("dd/M", Locale.US)
@@ -519,7 +559,6 @@ object TransactionStore {
         val costOfGoodsSold = calculateLineItemsCost(salesTx.flatMap { it.safeLineItems })
         val customerReturnRevenue = returnTx.fold(BigDecimal.ZERO) { acc, t -> acc + t.total }
         val customerReturnCost = calculateLineItemsCost(returnTx.flatMap { it.safeLineItems })
-        // Profit = (sales - returns_refund) - (COGS - returned_goods_cost) - expenses
         return (salesRevenue - customerReturnRevenue) - (costOfGoodsSold - customerReturnCost) - expenses
     }
 
