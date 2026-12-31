@@ -243,8 +243,7 @@ fun ChecksScreen(
 
     deletingTarget?.let { chk ->
         ConfirmDeleteDialog(
-            title = "حذف الشيك",
-            message = "هل تريد حذف الشيك #${chk.checkNumber.ifBlank { chk.id.takeLast(4) }} (${chk.partyName})؟",
+            itemName = "شيك #${chk.checkNumber.ifBlank { chk.id.takeLast(4) }} (${chk.partyName})",
             onDismiss = { deletingTarget = null },
             onConfirm = {
                 CheckStore.remove(chk.id)
