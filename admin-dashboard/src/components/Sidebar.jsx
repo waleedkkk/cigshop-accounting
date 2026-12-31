@@ -1,5 +1,6 @@
 import { NavLink } from 'react-router-dom'
 import { useTheme } from '../hooks/useTheme'
+import { supabase } from '../supabaseClient'
 
 const mainMenuItems = [
   { to: '/', label: 'الرئيسية', icon: '📊', end: true },
@@ -24,6 +25,11 @@ export default function Sidebar({ open = false, onClose = () => {}, badges = {} 
   const { theme, toggle } = useTheme()
 
   const handleLinkClick = () => { if (onClose) onClose() }
+
+  const handleLogout = async () => {
+    if (onClose) onClose()
+    await supabase.auth.signOut()
+  }
 
   const renderNavItem = (item) => (
     <NavLink
@@ -65,6 +71,10 @@ export default function Sidebar({ open = false, onClose = () => {}, badges = {} 
         <button className="theme-toggle" onClick={toggle}>
           <span>{theme === 'light' ? '🌙' : '☀️'}</span>
           <span>{theme === 'light' ? 'الوضع الليلي' : 'الوضع النهاري'}</span>
+        </button>
+        <button className="theme-toggle" onClick={handleLogout} type="button">
+          <span>🚪</span>
+          <span>تسجيل الخروج</span>
         </button>
       </aside>
     </>

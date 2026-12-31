@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { supabase } from './supabaseClient'
 import Layout from './components/Layout'
 import LoginPage from './pages/LoginPage'
 import DashboardPage from './pages/DashboardPage'
@@ -19,10 +20,79 @@ import CrashReportsPage from './pages/CrashReportsPage'
 
 
 export default function App() {
-  const [authed, setAuthed] = useState(localStorage.getItem('admin_auth') === 'true')
+  const [session, setSession] = useState(null)
+  const [checkingAuth, setCheckingAuth] = useState(true)
 
-  if (!authed) {
-    return <LoginPage onLogin={() => setAuthed(true)} />
+  useEffect(() => {
+    let active = true
+
+    const verifyAdminSession = async (currentSession) => {
+      if (!currentSession) {
+        if (active) {
+          setSession(null)
+          setCheckingAuth(false)
+        }
+        return
+      }
+
+      try {
+        const { data: isAdmin, error } = await supabase.rpc('is_platform_admin')
+        if (!active) return
+        if (error || isAdmin !== true) {
+          await supabase.auth.signOut()
+          if (active) setSession(null)
+        } else {
+          setSession(currentSession)
+        }
+      } catch {
+        if (!active) return
+        await supabase.auth.signOut().catch(() => {})
+        if (active) setSession(null)
+      } finally {
+        if (active) setCheckingAuth(false)
+      }
+    }
+
+    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      verifyAdminSession(initialSession)
+    })
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!nextSession) {
+        if (active) {
+          setSession(null)
+          setCheckingAuth(false)
+        }
+        return
+      }
+      setTimeout(() => {
+        if (active) verifyAdminSession(nextSession)
+      }, 0)
+    })
+
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  if (checkingAuth) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color: 'var(--text-secondary)',
+        fontSize: 16,
+      }}>
+        جاري التحقق من الجلسة...
+      </div>
+    )
+  }
+
+  if (!session) {
+    return <LoginPage onLogin={(nextSession) => setSession(nextSession)} />
   }
 
   return (

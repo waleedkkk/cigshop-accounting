@@ -1,43 +1,41 @@
 import { useState } from 'react'
 import { supabase } from '../supabaseClient'
 
-const ADMIN_PASSWORD_DEFAULT = 'cigshop2026'
-
 export default function LoginPage({ onLogin }) {
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    setError('')
     setLoading(true)
     try {
-      const { data } = await supabase
-        .from('platform_settings')
-        .select('value')
-        .eq('key', 'admin_password')
-        .single()
-      const stored = data?.value
-        ? (typeof data.value === 'string' && data.value.startsWith('"')
-            ? JSON.parse(data.value)
-            : data.value)
-        : ADMIN_PASSWORD_DEFAULT
-      if (password === stored) {
-        localStorage.setItem('admin_auth', 'true')
-        onLogin()
-      } else {
-        setError('كلمة المرور غير صحيحة')
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      })
+
+      if (signInError || !data?.session) {
+        setError('البريد الإلكتروني أو كلمة المرور غير صحيحة')
+        return
       }
+
+      const { data: isAdmin, error: roleError } = await supabase.rpc('is_platform_admin')
+      if (roleError || isAdmin !== true) {
+        await supabase.auth.signOut()
+        setError('هذا الحساب لا يملك صلاحية مدير المنصة')
+        return
+      }
+
+      onLogin?.(data.session)
     } catch {
-      // fallback to default if DB unreachable
-      if (password === ADMIN_PASSWORD_DEFAULT) {
-        localStorage.setItem('admin_auth', 'true')
-        onLogin()
-      } else {
-        setError('كلمة المرور غير صحيحة')
-      }
+      await supabase.auth.signOut().catch(() => {})
+      setError('حدث خطأ أثناء تسجيل الدخول، يرجى المحاولة مرة أخرى')
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   return (
@@ -54,12 +52,24 @@ export default function LoginPage({ onLogin }) {
         <p style={{ color: 'var(--text-secondary)', marginBottom: 24 }}>لوحة تحكم المدير</p>
 
         <input
+          type="email"
+          placeholder="البريد الإلكتروني"
+          value={email}
+          onChange={e => { setEmail(e.target.value); setError('') }}
+          autoComplete="email"
+          required
+          style={{ marginBottom: 12, textAlign: 'center', fontSize: 16 }}
+          autoFocus
+        />
+
+        <input
           type="password"
-          placeholder="كلمة مرور المدير"
+          placeholder="كلمة المرور"
           value={password}
           onChange={e => { setPassword(e.target.value); setError('') }}
+          autoComplete="current-password"
+          required
           style={{ marginBottom: 16, textAlign: 'center', fontSize: 16 }}
-          autoFocus
         />
 
         {error && (
@@ -73,3 +83,4 @@ export default function LoginPage({ onLogin }) {
     </div>
   )
 }
+
