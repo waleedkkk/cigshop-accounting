@@ -42,7 +42,10 @@ import com.cigshop.accounting.core.data.TxItem
 import com.cigshop.accounting.core.data.InventoryStore
 import com.cigshop.accounting.core.data.ProductItem
 import com.cigshop.accounting.core.data.TxLineItem
+import com.cigshop.accounting.core.data.CheckStore
+import com.cigshop.accounting.core.i18n.CurrencyConverter
 import com.cigshop.accounting.core.i18n.MoneyFormatter
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateListOf
@@ -64,13 +67,22 @@ import androidx.activity.compose.BackHandler
 import java.math.BigDecimal
 
 
+internal data class TxExtras(
+    val currencyCode: String = "",
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val originalTotal: BigDecimal? = null,
+    val checkNumber: String = "",
+    val checkBankName: String = "",
+    val checkDueDays: Int = 30
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddTransactionDialog(
     preselectedType: String,
     preselectedProductId: String = "",
     onDismiss: () -> Unit,
-    onConfirm: (String, String, BigDecimal, BigDecimal, List<TxLineItem>, BigDecimal, BigDecimal, String, String, String, BigDecimal) -> Unit
+    onConfirm: (String, String, BigDecimal, BigDecimal, List<TxLineItem>, BigDecimal, BigDecimal, String, String, String, BigDecimal, TxExtras) -> Unit
 ) {
     var txType by remember { mutableStateOf(if (preselectedType == "شراء") "شراء" else if (preselectedType == "مرتجع") "مرتجع" else "بيع") }
     val isSale = txType == "بيع"
@@ -85,6 +97,12 @@ internal fun AddTransactionDialog(
     var partialPaidStr by remember { mutableStateOf("") }
     var selectedPaymentMethod by remember { mutableStateOf("تحويل") }
     var dueDaysStr by remember { mutableStateOf(if (SettingsStore.defaultPaymentDays > 0) SettingsStore.defaultPaymentDays.toString() else "7") }
+    val baseCurrency = MoneyFormatter.currencyCode
+    var entryCurrency by remember { mutableStateOf(baseCurrency) }
+    var exchangeRateStr by remember { mutableStateOf("1") }
+    var checkNumber by remember { mutableStateOf("") }
+    var checkBankName by remember { mutableStateOf(CheckStore.regionalBanks.firstOrNull().orEmpty()) }
+    var checkDueDaysStr by remember { mutableStateOf("30") }
 
     val partyList = when (txType) {
         "بيع" -> PartyStore.customers
@@ -762,6 +780,42 @@ internal fun AddTransactionDialog(
                                 }
                             }
 
+                            Text("💱 عملة الفاتورة", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CurrencyConverter.supportedCurrencies.forEach { info ->
+                                    FilterChip(
+                                        selected = entryCurrency == info.code,
+                                        onClick = {
+                                            entryCurrency = info.code
+                                            val defaultRate = CurrencyConverter.rateToBase(info.code, baseCurrency, SettingsStore.exchangeRatesMap())
+                                            exchangeRateStr = defaultRate.stripTrailingZeros().toPlainString()
+                                        },
+                                        label = { Text("${info.symbol} ${info.code}", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            if (entryCurrency != baseCurrency) {
+                                val parsedPreviewRate = (try { BigDecimal(exchangeRateStr) } catch (_: Exception) { BigDecimal.ONE }).let {
+                                    if (it > BigDecimal.ZERO) it else BigDecimal.ONE
+                                }
+                                OutlinedTextField(
+                                    value = exchangeRateStr,
+                                    onValueChange = { exchangeRateStr = it.filter { c -> c.isDigit() || c == '.' } },
+                                    label = { Text("سعر الصرف (1 $entryCurrency = ? ${MoneyFormatter.currencySymbol})") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                                )
+                                Text(
+                                    "المعادل بالعملة المختارة: ${MoneyFormatter.formatInCurrency(CurrencyConverter.fromBase(computedTotal, parsedPreviewRate), entryCurrency)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
                             val isCashCustomer = selectedParty?.name == "زبون نقدي" || selectedParty?.name == "مورد نقدي"
                             HorizontalDivider()
                             if (txType == "مرتجع") {
@@ -902,6 +956,32 @@ internal fun AddTransactionDialog(
                                         )
                                     }
                                 }
+                                if (selectedPaymentMethod == "شيك") {
+                                    OutlinedTextField(
+                                        value = checkNumber,
+                                        onValueChange = { checkNumber = it },
+                                        label = { Text("رقم الشيك") },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true
+                                    )
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = checkBankName,
+                                            onValueChange = { checkBankName = it },
+                                            label = { Text("اسم البنك") },
+                                            modifier = Modifier.weight(1.3f),
+                                            singleLine = true
+                                        )
+                                        OutlinedTextField(
+                                            value = checkDueDaysStr,
+                                            onValueChange = { checkDueDaysStr = it.filter { c -> c.isDigit() } },
+                                            label = { Text("استحقاق الشيك (أيام)") },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                                        )
+                                    }
+                                }
                             }
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -982,7 +1062,18 @@ internal fun AddTransactionDialog(
                                         cal.add(java.util.Calendar.DAY_OF_MONTH, days)
                                         java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US).format(cal.time)
                                     } else ""
-                                    onConfirm(name, txType, effectiveTotal, paid, lineItems.toList(), discountAmount, taxPercent, selectedPaymentMethod, dueDateStr, discountType, discountVal)
+                                    val parsedRate = (try { BigDecimal(exchangeRateStr) } catch (_: Exception) { BigDecimal.ONE }).let {
+                                        if (it > BigDecimal.ZERO) it else BigDecimal.ONE
+                                    }
+                                    val extras = TxExtras(
+                                        currencyCode = if (entryCurrency != baseCurrency) entryCurrency else "",
+                                        exchangeRate = if (entryCurrency != baseCurrency) parsedRate else BigDecimal.ONE,
+                                        originalTotal = if (entryCurrency != baseCurrency) CurrencyConverter.fromBase(finalTotal, parsedRate) else null,
+                                        checkNumber = checkNumber,
+                                        checkBankName = checkBankName,
+                                        checkDueDays = checkDueDaysStr.toIntOrNull() ?: 30
+                                    )
+                                    onConfirm(name, txType, effectiveTotal, paid, lineItems.toList(), discountAmount, taxPercent, selectedPaymentMethod, dueDateStr, discountType, discountVal, extras)
                                 }
                             },
                             enabled = selectedParty != null && lineItems.isNotEmpty() && (creditLimitWarning.isEmpty() || CurrentUser.canEditData),

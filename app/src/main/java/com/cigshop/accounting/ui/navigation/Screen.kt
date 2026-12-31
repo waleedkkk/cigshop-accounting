@@ -18,6 +18,8 @@ sealed class Screen(val route: String, val label: String) {
     data object AuditLog : Screen("audit_log", "سجل النشاطات")
     data object QuickPos : Screen("quick_pos", "البيع السريع")
     data object Shifts : Screen("shifts", "الورديات")
+    data object Checks : Screen("checks", "الشيكات")
+    data object Stocktake : Screen("stocktake", "الجرد والتوالف")
 }
 
 fun transactionsRoute(autoOpen: Boolean = false, type: String = "", productId: String = "") =

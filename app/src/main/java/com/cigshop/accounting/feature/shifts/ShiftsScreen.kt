@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,9 +25,15 @@ import androidx.compose.ui.unit.sp
 import com.cigshop.accounting.core.data.AuditLogStore
 import com.cigshop.accounting.core.data.ShiftItem
 import com.cigshop.accounting.core.data.ShiftStore
+import com.cigshop.accounting.core.data.ShiftSummary
 import com.cigshop.accounting.core.i18n.MoneyFormatter
+import com.cigshop.accounting.core.preferences.UserPreferencesRepository
+import com.cigshop.accounting.core.printing.ThermalPrinterManager
+import com.cigshop.accounting.feature.settings.PrinterPickerDialog
+import com.cigshop.accounting.feature.settings.SettingsStore
 import com.cigshop.accounting.ui.components.EmptyState
 import com.cigshop.accounting.ui.components.GradientHeader
+import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
 @Composable
@@ -35,14 +42,39 @@ fun ShiftsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val prefsRepo = remember { UserPreferencesRepository(context.applicationContext) }
     val shifts = ShiftStore.shifts
     val openShift = ShiftStore.currentOpenShift
 
     var showOpenDialog by remember { mutableStateOf(false) }
     var closingTarget by remember { mutableStateOf<ShiftItem?>(null) }
+    var pendingPrint by remember { mutableStateOf<Pair<ShiftItem, ShiftSummary?>?>(null) }
+    var showPrinterPicker by remember { mutableStateOf(false) }
     val openSummary = openShift?.let { ShiftStore.computeSummary(it) }
 
-    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    fun triggerPrintShift(shift: ShiftItem, summary: ShiftSummary?) {
+        if (SettingsStore.printerMac.isBlank()) {
+            pendingPrint = shift to summary
+            showPrinterPicker = true
+            return
+        }
+        scope.launch {
+            val res = ThermalPrinterManager.printShiftZReport(context, shift, summary)
+            snackbarHostState.showSnackbar(
+                if (res.isSuccess) "تم إرسال تقرير Z-Report للطابعة ✓"
+                else res.exceptionOrNull()?.message ?: "تعذرت الطباعة"
+            )
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+    ) { scaffoldPadding ->
+    Column(modifier = Modifier.fillMaxSize().padding(scaffoldPadding).background(MaterialTheme.colorScheme.surface)) {
         GradientHeader(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
@@ -109,6 +141,9 @@ fun ShiftsScreen(
                                     modifier = Modifier.weight(1f),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                                 ) { Text("إغلاق الوردية (Z-Report)", fontSize = 12.sp) }
+                                IconButton(onClick = { triggerPrintShift(openShift, summary) }) {
+                                    Icon(Icons.Default.Print, "طباعة حرارية", tint = MaterialTheme.colorScheme.primary)
+                                }
                                 IconButton(onClick = { ShiftReportExporter.shareText(context, openShift, summary) }) {
                                     Icon(Icons.Default.Share, "مشاركة نص")
                                 }
@@ -182,6 +217,7 @@ fun ShiftsScreen(
                             ShiftRow("المبيعات (${shift.txCount})", MoneyFormatter.format(shift.totalSales))
                             ShiftRow("المتوقع / المعدود", "${MoneyFormatter.format(shift.expectedCash)} / ${MoneyFormatter.format(shift.closingCash ?: BigDecimal.ZERO)}")
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { triggerPrintShift(shift, null) }) { Text("طباعة", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary) }
                                 TextButton(onClick = { ShiftReportExporter.shareText(context, shift, null) }) { Text("مشاركة نص", fontSize = 12.sp) }
                                 TextButton(onClick = { ShiftReportExporter.sharePdf(context, shift, null) }) { Text("PDF", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
                             }
@@ -194,6 +230,24 @@ fun ShiftsScreen(
                 }
             }
         }
+    }
+    }
+
+    if (showPrinterPicker) {
+        PrinterPickerDialog(
+            onDismiss = { showPrinterPicker = false; pendingPrint = null },
+            onSelected = { printer ->
+                SettingsStore.printerMac = printer.mac
+                SettingsStore.printerName = printer.name
+                scope.launch {
+                    prefsRepo.setPrinterMac(printer.mac)
+                    prefsRepo.setPrinterName(printer.name)
+                }
+                showPrinterPicker = false
+                pendingPrint?.let { (s, sum) -> triggerPrintShift(s, sum) }
+                pendingPrint = null
+            }
+        )
     }
 
     if (showOpenDialog) {

@@ -3,6 +3,8 @@ package com.cigshop.accounting.feature.reports
 import com.cigshop.accounting.core.data.ExpItem
 import com.cigshop.accounting.core.data.Party
 import com.cigshop.accounting.core.data.ProductItem
+import com.cigshop.accounting.core.data.StockAdjustmentItem
+import com.cigshop.accounting.core.data.StocktakeCalculator
 import com.cigshop.accounting.core.data.TxItem
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -45,7 +47,8 @@ data class ReportsSnapshot(
     val outOfStockCount: Int,
     val collectionRate: BigDecimal,
     val profitMargin: BigDecimal,
-    val expenseRatio: BigDecimal
+    val expenseRatio: BigDecimal,
+    val damagedLossTotal: BigDecimal = BigDecimal.ZERO
 )
 
 object ReportsCalculator {
@@ -58,7 +61,8 @@ object ReportsCalculator {
         customers: List<Party>,
         suppliers: List<Party>,
         lowStockThreshold: Int = 10,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        stockAdjustments: List<StockAdjustmentItem> = emptyList()
     ): ReportsSnapshot {
         val salesTx = transactions.filter { it.type == "بيع" }
         val purchasesTx = transactions.filter { it.type == "شراء" }
@@ -95,8 +99,9 @@ object ReportsCalculator {
             }
 
         val cogs = calcCogs(salesTx) - calcCogs(customerReturnsTx)
+        val damagedLossTotal = StocktakeCalculator.totalDamagedAndShortageLoss(stockAdjustments)
         val grossProfit = totalSales - cogs
-        val netProfit = grossProfit - totalExpenses
+        val netProfit = grossProfit - totalExpenses - damagedLossTotal
 
         val customerReturnsPaid = customerReturnsTx.fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
         val supplierReturnsPaid = supplierReturnsTx.fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
@@ -195,7 +200,8 @@ object ReportsCalculator {
             outOfStockCount = outOfStockCount,
             collectionRate = collectionRate,
             profitMargin = profitMargin,
-            expenseRatio = expenseRatio
+            expenseRatio = expenseRatio,
+            damagedLossTotal = damagedLossTotal
         )
     }
 }

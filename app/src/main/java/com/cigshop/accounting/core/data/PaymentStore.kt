@@ -25,12 +25,21 @@ data class PaymentRecord(
     val deletedAt: Long? = null,
     val createdByUid: String = "",
     val createdByName: String = "",
-    val shiftId: String? = null
+    val shiftId: String? = null,
+    val currencyCode: String = "",
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val originalAmount: BigDecimal? = null
 ) {
     @Suppress("USELESS_ELVIS")
     val safeCreatedByUid: String get() = createdByUid ?: ""
     @Suppress("USELESS_ELVIS")
     val safeCreatedByName: String get() = createdByName ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCurrencyCode: String get() = currencyCode ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeExchangeRate: BigDecimal get() = (exchangeRate ?: BigDecimal.ONE).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE }
+    val isForeignCurrency: Boolean
+        get() = safeCurrencyCode.isNotBlank() && originalAmount != null && originalAmount > BigDecimal.ZERO
 }
 
 object PaymentStore {
@@ -122,7 +131,7 @@ object PaymentStore {
         return sdf.format(Date())
     }
 
-    fun add(partyName: String, amount: BigDecimal, method: String, notes: String, txId: String? = null): PaymentRecord {
+    fun add(partyName: String, amount: BigDecimal, method: String, notes: String, txId: String? = null, currencyCode: String = "", exchangeRate: BigDecimal = BigDecimal.ONE, originalAmount: BigDecimal? = null): PaymentRecord {
         val p = PaymentRecord(
             id = IdGenerator.newId("pay"),
             date = todayStr(),
@@ -134,7 +143,10 @@ object PaymentStore {
             updatedAt = System.currentTimeMillis(),
             createdByUid = com.cigshop.accounting.core.auth.CurrentUser.actorUid,
             createdByName = com.cigshop.accounting.core.auth.CurrentUser.actorName,
-            shiftId = ShiftStore.activeShiftId
+            shiftId = ShiftStore.activeShiftId,
+            currencyCode = currencyCode.trim(),
+            exchangeRate = if (exchangeRate > BigDecimal.ZERO) exchangeRate else BigDecimal.ONE,
+            originalAmount = originalAmount
         )
         payments.add(0, p)
         persistSingle(p)

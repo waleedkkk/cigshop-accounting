@@ -13,23 +13,31 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.cigshop.accounting.core.data.InventoryStore
+import com.cigshop.accounting.core.data.PartyStore
 import com.cigshop.accounting.core.data.TransactionStore
 import com.cigshop.accounting.core.data.TxItem
-import com.cigshop.accounting.core.data.InventoryStore
 import com.cigshop.accounting.core.i18n.MoneyFormatter
+import com.cigshop.accounting.core.notifications.WhatsAppShareHelper
+import com.cigshop.accounting.core.preferences.UserPreferencesRepository
+import com.cigshop.accounting.core.printing.ThermalPrinterManager
+import com.cigshop.accounting.feature.settings.PrinterPickerDialog
 import com.cigshop.accounting.feature.settings.SettingsStore
 import com.cigshop.accounting.ui.components.EmptyState
+import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
 @Composable
@@ -40,9 +48,36 @@ fun InvoiceScreen(
 ) {
     val tx = TransactionStore.transactions.find { it.id == txId }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val prefsRepo = remember { UserPreferencesRepository(context.applicationContext) }
+    var showPrinterPicker by remember { mutableStateOf(false) }
+    var isPrinting by remember { mutableStateOf(false) }
+    var showWhatsAppMenu by remember { mutableStateOf(false) }
+
+    fun triggerPrint(targetTx: TxItem) {
+        if (SettingsStore.printerMac.isBlank()) {
+            showPrinterPicker = true
+            return
+        }
+        isPrinting = true
+        scope.launch {
+            val res = ThermalPrinterManager.printInvoice(context, targetTx)
+            isPrinting = false
+            snackbarHostState.showSnackbar(
+                if (res.isSuccess) "تم إرسال الفاتورة للطابعة ✓"
+                else res.exceptionOrNull()?.message ?: "تعذرت الطباعة"
+            )
+        }
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+    ) { scaffoldPadding ->
+    Column(modifier = Modifier.fillMaxSize().padding(scaffoldPadding).background(MaterialTheme.colorScheme.surface)) {
         // Header
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -51,6 +86,9 @@ fun InvoiceScreen(
         ) {
             if (tx != null) {
                 Row {
+                    IconButton(onClick = { triggerPrint(tx) }, enabled = !isPrinting) {
+                        Icon(Icons.Default.Print, "طباعة حرارية", tint = MaterialTheme.colorScheme.primary)
+                    }
                     IconButton(onClick = { shareInvoicePdf(context, tx) }) {
                         Icon(Icons.Default.PictureAsPdf, "PDF", tint = MaterialTheme.colorScheme.error)
                     }
@@ -71,6 +109,11 @@ fun InvoiceScreen(
         if (tx == null) {
             EmptyState(message = "لم يتم العثور على المعاملة")
         } else {
+            val partyPhone = if (tx.type == "بيع") {
+                PartyStore.customers.find { it.name == tx.party }?.phone.orEmpty()
+            } else {
+                PartyStore.suppliers.find { it.name == tx.party }?.phone.orEmpty()
+            }
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -153,6 +196,13 @@ fun InvoiceScreen(
                             }
                         }
                         InvoiceRow("الإجمالي", MoneyFormatter.format(tx.total), bold = true)
+                        if (tx.isForeignCurrency) {
+                            InvoiceRow(
+                                "بالعملة الأصلية (سعر الصرف ${tx.safeExchangeRate.stripTrailingZeros().toPlainString()})",
+                                MoneyFormatter.formatInCurrency(tx.originalTotal ?: BigDecimal.ZERO, tx.safeCurrencyCode),
+                                valueColor = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         InvoiceRow("المدفوع", MoneyFormatter.format(tx.paid))
                         if (tx.due > BigDecimal.ZERO) {
                             InvoiceRow("المتبقي", MoneyFormatter.format(tx.due), valueColor = MaterialTheme.colorScheme.error)
@@ -175,6 +225,45 @@ fun InvoiceScreen(
                         }
                         Text(tx.statusLabel, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = statusColor, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    }
+                }
+
+                // Print & WhatsApp row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { triggerPrint(tx) },
+                        enabled = !isPrinting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) { Text(if (isPrinting) "جاري الطباعة..." else "🖨️ طباعة حرارية") }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        Button(
+                            onClick = { showWhatsAppMenu = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366))
+                        ) { Text("💬 واتساب") }
+                        DropdownMenu(expanded = showWhatsAppMenu, onDismissRequest = { showWhatsAppMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("🖼️ إرسال صورة الإيصال عبر واتساب") },
+                                onClick = {
+                                    showWhatsAppMenu = false
+                                    WhatsAppShareHelper.shareInvoiceImage(context, tx)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("💬 إرسال نص الفاتورة للعميل") },
+                                onClick = {
+                                    showWhatsAppMenu = false
+                                    WhatsAppShareHelper.shareInvoiceToCustomerWhatsApp(context, tx, partyPhone)
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -202,7 +291,24 @@ fun InvoiceScreen(
             }
         }
     }
+    }
     } // CompositionLocalProvider
+
+    if (showPrinterPicker && tx != null) {
+        PrinterPickerDialog(
+            onDismiss = { showPrinterPicker = false },
+            onSelected = { printer ->
+                SettingsStore.printerMac = printer.mac
+                SettingsStore.printerName = printer.name
+                scope.launch {
+                    prefsRepo.setPrinterMac(printer.mac)
+                    prefsRepo.setPrinterName(printer.name)
+                }
+                showPrinterPicker = false
+                triggerPrint(tx)
+            }
+        )
+    }
 }
 
 @Composable
@@ -243,7 +349,7 @@ private fun shareInvoiceText(context: Context, tx: TxItem) {
         }
         if (tx.discount > BigDecimal.ZERO) appendLine("خصم: ${MoneyFormatter.format(tx.discount)}")
         if (tx.tax > BigDecimal.ZERO) appendLine("ضريبة: ${MoneyFormatter.format(tx.tax)}")
-        appendLine("الإجمالي: ${MoneyFormatter.format(tx.total)}")
+        appendLine("الإجمالي: ${MoneyFormatter.formatWithOriginal(tx.total, tx.safeCurrencyCode, tx.originalTotal)}")
         appendLine("المدفوع: ${MoneyFormatter.format(tx.paid)}")
         if (tx.due > BigDecimal.ZERO) appendLine("المتبقي: ${MoneyFormatter.format(tx.due)}")
         appendLine("الحالة: ${tx.statusLabel}")
@@ -393,6 +499,10 @@ private fun shareInvoicePdf(context: Context, tx: TxItem) {
     }
 
     drawRow("الإجمالي", MoneyFormatter.format(tx.total), headerPaint, boldLeftPaint)
+    val origTotalPdf = tx.originalTotal
+    if (tx.isForeignCurrency && origTotalPdf != null) {
+        drawRow("بالعملة الأصلية (${tx.safeCurrencyCode})", MoneyFormatter.formatInCurrency(origTotalPdf, tx.safeCurrencyCode))
+    }
     drawRow("المدفوع", MoneyFormatter.format(tx.paid))
     if (tx.due > BigDecimal.ZERO) {
         val errorPaint = Paint().apply {

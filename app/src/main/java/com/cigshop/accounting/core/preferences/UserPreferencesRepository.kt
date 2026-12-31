@@ -191,6 +191,26 @@ class UserPreferencesRepository(
         context.dataStore.edit { it[REQUIRE_OPEN_SHIFT_KEY] = enabled }
     }
 
+    suspend fun setPrinterMac(mac: String) {
+        context.dataStore.edit { it[PRINTER_MAC_KEY] = mac }
+    }
+
+    suspend fun setPrinterName(name: String) {
+        context.dataStore.edit { it[PRINTER_NAME_KEY] = name }
+    }
+
+    suspend fun setPrinterPaperWidthMm(widthMm: Int) {
+        context.dataStore.edit { it[PRINTER_PAPER_WIDTH_KEY] = if (widthMm >= 80) 80 else 58 }
+    }
+
+    suspend fun setAutoPrintReceipt(enabled: Boolean) {
+        context.dataStore.edit { it[AUTO_PRINT_RECEIPT_KEY] = enabled }
+    }
+
+    suspend fun setExchangeRatesJson(json: String) {
+        context.dataStore.edit { it[EXCHANGE_RATES_KEY] = json }
+    }
+
     // ── Low Stock Threshold ──
     val lowStockThreshold: Flow<Int> = context.dataStore.data.map { it[LOW_STOCK_THRESHOLD_KEY] ?: 10 }
 
@@ -314,7 +334,12 @@ class UserPreferencesRepository(
             ignoreDuplicateBarcode = prefs[IGNORE_DUPLICATE_BARCODE_KEY] ?: true,
             cameraAutoFocus = prefs[CAMERA_AUTO_FOCUS_KEY] ?: true,
             outOfStockAlerts = prefs[OUT_OF_STOCK_ALERTS_KEY] ?: true,
-            requireOpenShift = prefs[REQUIRE_OPEN_SHIFT_KEY] ?: false
+            requireOpenShift = prefs[REQUIRE_OPEN_SHIFT_KEY] ?: false,
+            printerMac = prefs[PRINTER_MAC_KEY] ?: "",
+            printerName = prefs[PRINTER_NAME_KEY] ?: "",
+            printerPaperWidthMm = prefs[PRINTER_PAPER_WIDTH_KEY] ?: 58,
+            autoPrintReceipt = prefs[AUTO_PRINT_RECEIPT_KEY] ?: false,
+            exchangeRatesJson = prefs[EXCHANGE_RATES_KEY] ?: ""
         )
     }
 
@@ -361,6 +386,11 @@ class UserPreferencesRepository(
         val LAST_SUPPORT_MSG_ID_KEY = stringPreferencesKey("last_support_msg_id")
         val OUT_OF_STOCK_ALERTS_KEY = booleanPreferencesKey("out_of_stock_alerts")
         val REQUIRE_OPEN_SHIFT_KEY = booleanPreferencesKey("require_open_shift")
+        val PRINTER_MAC_KEY = stringPreferencesKey("printer_mac")
+        val PRINTER_NAME_KEY = stringPreferencesKey("printer_name")
+        val PRINTER_PAPER_WIDTH_KEY = intPreferencesKey("printer_paper_width_mm")
+        val AUTO_PRINT_RECEIPT_KEY = booleanPreferencesKey("auto_print_receipt")
+        val EXCHANGE_RATES_KEY = stringPreferencesKey("exchange_rates_json")
     }
 }
 
@@ -397,5 +427,10 @@ data class SettingsSnapshot(
     val ignoreDuplicateBarcode: Boolean = true,
     val cameraAutoFocus: Boolean = true,
     val outOfStockAlerts: Boolean = true,
-    val requireOpenShift: Boolean = false
+    val requireOpenShift: Boolean = false,
+    val printerMac: String = "",
+    val printerName: String = "",
+    val printerPaperWidthMm: Int = 58,
+    val autoPrintReceipt: Boolean = false,
+    val exchangeRatesJson: String = ""
 )

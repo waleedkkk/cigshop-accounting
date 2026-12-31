@@ -53,6 +53,22 @@ object SettingsStore {
     var cameraAutoFocus by mutableStateOf(true)         // ON by default
     var outOfStockAlerts by mutableStateOf(true)
     var requireOpenShift by mutableStateOf(false)        // OFF (optional) by default
+    var printerMac by mutableStateOf("")
+    var printerName by mutableStateOf("")
+    var printerPaperWidthMm by mutableStateOf(58)
+    var autoPrintReceipt by mutableStateOf(false)
+    var exchangeRatesJson by mutableStateOf("")
+
+    fun exchangeRatesMap(): Map<String, java.math.BigDecimal> =
+        com.cigshop.accounting.core.i18n.CurrencyConverter.parseRatesJson(exchangeRatesJson)
+
+    fun setExchangeRate(code: String, rate: java.math.BigDecimal) {
+        val current = exchangeRatesMap().toMutableMap()
+        if (rate > java.math.BigDecimal.ZERO) {
+            current[code] = rate
+            exchangeRatesJson = com.cigshop.accounting.core.i18n.CurrencyConverter.toRatesJson(current)
+        }
+    }
 
     private val defaultProductUnits = listOf("قطعة", "جرام", "كيلو", "لتر", "علبة", "كرتون")
     val productUnits: List<String> get() = customProductUnits.ifEmpty { defaultProductUnits }
@@ -100,6 +116,11 @@ object SettingsStore {
         cameraAutoFocus = true
         outOfStockAlerts = true
         requireOpenShift = false
+        printerMac = ""
+        printerName = ""
+        printerPaperWidthMm = 58
+        autoPrintReceipt = false
+        exchangeRatesJson = ""
     }
 
     /** Build a map of all syncable settings */
@@ -141,7 +162,9 @@ object SettingsStore {
         "ignoreDuplicateBarcode" to ignoreDuplicateBarcode,
         "cameraAutoFocus" to cameraAutoFocus,
         "outOfStockAlerts" to outOfStockAlerts,
-        "requireOpenShift" to requireOpenShift
+        "requireOpenShift" to requireOpenShift,
+        "printerPaperWidthMm" to printerPaperWidthMm,
+        "exchangeRatesJson" to exchangeRatesJson
     )
 
     /** Apply settings from a synced map */
@@ -201,6 +224,8 @@ object SettingsStore {
         (map["cameraAutoFocus"] as? Boolean)?.let { cameraAutoFocus = it }
         (map["outOfStockAlerts"] as? Boolean)?.let { outOfStockAlerts = it }
         (map["requireOpenShift"] as? Boolean)?.let { requireOpenShift = it }
+        (map["printerPaperWidthMm"] as? Number)?.let { printerPaperWidthMm = if (it.toInt() >= 80) 80 else 58 }
+        (map["exchangeRatesJson"] as? String)?.let { exchangeRatesJson = it }
     }
 
     /** Push current settings to cloud */
@@ -256,5 +281,10 @@ object SettingsStore {
         cameraAutoFocus = snapshot.cameraAutoFocus
         outOfStockAlerts = snapshot.outOfStockAlerts
         requireOpenShift = snapshot.requireOpenShift
+        printerMac = snapshot.printerMac
+        printerName = snapshot.printerName
+        printerPaperWidthMm = snapshot.printerPaperWidthMm
+        autoPrintReceipt = snapshot.autoPrintReceipt
+        exchangeRatesJson = snapshot.exchangeRatesJson
     }
 }

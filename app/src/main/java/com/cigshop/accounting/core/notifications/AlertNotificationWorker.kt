@@ -70,6 +70,19 @@ class AlertNotificationWorker(
                         expensesIntent
                     )
                 }
+
+                val checkAlerts = com.cigshop.accounting.core.data.CheckStore.dueAlerts(reminderDays)
+                val checksIntent = NotificationHelper.launchDeepLinkIntent(applicationContext, "checks")
+                checkAlerts.take(3).forEach { alert ->
+                    val chk = alert.check
+                    val dirLabel = if (chk.isIncoming) "شيك وارد" else "شيك صادر"
+                    NotificationHelper.showNotification(
+                        applicationContext, notifId++,
+                        "🧾 $dirLabel ${alert.label} — ${chk.partyName}",
+                        "رقم ${chk.checkNumber.ifBlank { "—" }} | المبلغ: ${MoneyFormatter.format(chk.amount)}",
+                        checksIntent
+                    )
+                }
             }
 
             // Low stock alerts
@@ -109,5 +122,8 @@ class AlertNotificationWorker(
         if (TransactionStore.transactions.isEmpty()) TransactionStore.loadFromDisk()
         if (ExpenseStore.expenses.isEmpty()) ExpenseStore.loadFromDisk()
         if (InventoryStore.products.isEmpty()) InventoryStore.loadFromDisk()
+        if (com.cigshop.accounting.core.data.CheckStore.checks.isEmpty()) {
+            com.cigshop.accounting.core.data.CheckStore.loadFromDisk()
+        }
     }
 }

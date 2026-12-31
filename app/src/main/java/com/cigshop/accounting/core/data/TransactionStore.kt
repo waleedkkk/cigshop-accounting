@@ -72,7 +72,10 @@ data class TxItem(
     val deletedAt: Long? = null,
     val createdByUid: String = "",
     val createdByName: String = "",
-    val shiftId: String? = null
+    val shiftId: String? = null,
+    val currencyCode: String = "",
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val originalTotal: BigDecimal? = null
 ) {
     val safeLineItems: List<TxLineItem> get() = lineItems ?: emptyList()
     val safePaymentMethod: String get() = paymentMethod ?: ""
@@ -82,6 +85,12 @@ data class TxItem(
     val safeCreatedByUid: String get() = createdByUid ?: ""
     @Suppress("USELESS_ELVIS")
     val safeCreatedByName: String get() = createdByName ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCurrencyCode: String get() = currencyCode ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeExchangeRate: BigDecimal get() = (exchangeRate ?: BigDecimal.ONE).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE }
+    val isForeignCurrency: Boolean
+        get() = safeCurrencyCode.isNotBlank() && originalTotal != null && originalTotal > BigDecimal.ZERO
 }
 
 object TransactionStore {
@@ -189,7 +198,7 @@ object TransactionStore {
         return transactions.any { it.party == partyName && it.type == "بيع" }
     }
 
-    fun add(party: String, type: String, subtotal: BigDecimal, paid: BigDecimal, lineItems: List<TxLineItem> = emptyList(), discount: BigDecimal = BigDecimal.ZERO, taxPercent: BigDecimal = BigDecimal.ZERO, paymentMethod: String = "", dueDate: String = "", discountType: String = "", discountValue: BigDecimal = BigDecimal.ZERO): TxItem {
+    fun add(party: String, type: String, subtotal: BigDecimal, paid: BigDecimal, lineItems: List<TxLineItem> = emptyList(), discount: BigDecimal = BigDecimal.ZERO, taxPercent: BigDecimal = BigDecimal.ZERO, paymentMethod: String = "", dueDate: String = "", discountType: String = "", discountValue: BigDecimal = BigDecimal.ZERO, currencyCode: String = "", exchangeRate: BigDecimal = BigDecimal.ONE, originalTotal: BigDecimal? = null): TxItem {
         require(subtotal > BigDecimal.ZERO) { "المبلغ الفرعي يجب أن يكون أكبر من صفر" }
         require(paid >= BigDecimal.ZERO) { "المبلغ المدفوع لا يمكن أن يكون سالباً" }
         require(discount >= BigDecimal.ZERO) { "الخصم لا يمكن أن يكون سالباً" }
@@ -238,7 +247,10 @@ object TransactionStore {
             taxPercent = taxPercent,
             createdByUid = CurrentUser.actorUid,
             createdByName = CurrentUser.actorName,
-            shiftId = ShiftStore.activeShiftId
+            shiftId = ShiftStore.activeShiftId,
+            currencyCode = currencyCode.trim(),
+            exchangeRate = if (exchangeRate > BigDecimal.ZERO) exchangeRate else BigDecimal.ONE,
+            originalTotal = originalTotal
         )
         transactions.add(0, tx)
         enrichedItems.forEach { li ->
@@ -316,7 +328,7 @@ object TransactionStore {
         }
     }
 
-    fun recordPayment(id: String, additionalPayment: BigDecimal, paymentMethod: String = "", notes: String = "") {
+    fun recordPayment(id: String, additionalPayment: BigDecimal, paymentMethod: String = "", notes: String = "", currencyCode: String = "", exchangeRate: BigDecimal = BigDecimal.ONE, originalAmount: BigDecimal? = null) {
         val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return
         if (!PermissionPolicy.canRecordPayment(role)) return
         require(additionalPayment > BigDecimal.ZERO) { "مبلغ الدفعة يجب أن يكون أكبر من صفر" }
@@ -334,7 +346,7 @@ object TransactionStore {
             persistSingle(updated)
             SupabaseSyncService.upsertTransaction(updated)
             val method = paymentMethod.ifBlank { tx.paymentMethod?.ifBlank { "نقدي" } ?: "نقدي" }
-            PaymentStore.add(tx.party, clamped, method, notes, id)
+            PaymentStore.add(tx.party, clamped, method, notes, id, currencyCode, exchangeRate, originalAmount)
         }
     }
 

@@ -252,7 +252,7 @@ fun TransactionsScreen(
             preselectedType = initialType,
             preselectedProductId = initialProductId,
             onDismiss = { showAddDialog = false; initialType = ""; initialProductId = "" },
-            onConfirm = { party, type, total, paid, lineItems, discount, taxPercent, paymentMethod, dueDate, discountType, discountValue ->
+            onConfirm = { party, type, total, paid, lineItems, discount, taxPercent, paymentMethod, dueDate, discountType, discountValue, extras ->
                 if (type == "بيع" && SettingsStore.requireOpenShift && com.cigshop.accounting.core.data.ShiftStore.currentOpenShift == null) {
                     showOpenShiftDialog = true
                 } else if (!SubscriptionManager.canAddTransaction()) {
@@ -261,7 +261,40 @@ fun TransactionsScreen(
                     initialType = ""
                 } else {
                     try {
-                        val tx = TransactionStore.add(party, type, total, paid, lineItems, discount, taxPercent, paymentMethod, dueDate, discountType, discountValue)
+                        val tx = TransactionStore.add(
+                            party = party,
+                            type = type,
+                            subtotal = total,
+                            paid = paid,
+                            lineItems = lineItems,
+                            discount = discount,
+                            taxPercent = taxPercent,
+                            paymentMethod = paymentMethod,
+                            dueDate = dueDate,
+                            discountType = discountType,
+                            discountValue = discountValue,
+                            currencyCode = extras.currencyCode,
+                            exchangeRate = extras.exchangeRate,
+                            originalTotal = extras.originalTotal
+                        )
+                        if (paymentMethod == "شيك" && type != "مرتجع" && paid > BigDecimal.ZERO) {
+                            val cal = java.util.Calendar.getInstance()
+                            cal.add(java.util.Calendar.DAY_OF_MONTH, extras.checkDueDays.coerceAtLeast(0))
+                            val checkDue = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US).format(cal.time)
+                            com.cigshop.accounting.core.data.CheckStore.add(
+                                direction = if (type == "بيع") "INCOMING" else "OUTGOING",
+                                checkNumber = extras.checkNumber,
+                                bankName = extras.checkBankName,
+                                partyName = party,
+                                amount = paid,
+                                dueDate = checkDue,
+                                currencyCode = extras.currencyCode,
+                                exchangeRate = extras.exchangeRate,
+                                originalAmount = if (extras.currencyCode.isNotBlank()) com.cigshop.accounting.core.i18n.CurrencyConverter.fromBase(paid, extras.exchangeRate) else null,
+                                txId = tx.id,
+                                paymentId = "tx:${tx.id}"
+                            )
+                        }
                         AuditLogStore.log("إضافة", "معاملة ${tx.type}", "${tx.party} — ${MoneyFormatter.format(tx.total)}")
                         showAddDialog = false
                         initialType = ""

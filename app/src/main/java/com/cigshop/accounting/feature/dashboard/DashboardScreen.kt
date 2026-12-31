@@ -509,11 +509,40 @@ fun DashboardScreen(
                     ) { Text("🚚 توصيلات", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                 }
             }
+            // Quick Actions Row 3: شيكات + جرد وتوالف
+            item {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { onNavigate(Screen.Checks.route) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text("🧾 شيكات مؤجلة", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { onNavigate(Screen.Stocktake.route) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text("📋 جرد وتوالف", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                }
+            }
 
             // Dynamic Alerts — smart severity-based
-            val hasAlerts = smartDebtAlerts.isNotEmpty() || lowStockProducts.isNotEmpty() || smartExpenseAlerts.isNotEmpty()
+            val checkAlerts = com.cigshop.accounting.core.data.CheckStore.dueAlerts(SettingsStore.debtReminderDays)
+            val hasAlerts = checkAlerts.isNotEmpty() || smartDebtAlerts.isNotEmpty() || lowStockProducts.isNotEmpty() || smartExpenseAlerts.isNotEmpty()
             if (hasAlerts) {
                 item { SectionHeader("🔔  تنبيهات عاجلة") }
+                checkAlerts.take(3).forEach { alert ->
+                    val chk = alert.check
+                    val dirLabel = if (chk.isIncoming) "شيك وارد" else "شيك صادر"
+                    item {
+                        AlertCard(
+                            "$dirLabel #${chk.checkNumber.ifBlank { "—" }} (${chk.partyName})",
+                            "${alert.label} — ${MoneyFormatter.formatWithOriginal(chk.amount, chk.safeCurrencyCode, chk.originalAmount)}",
+                            alert.severity
+                        ) { onNavigate(Screen.Checks.route) }
+                    }
+                }
                 smartDebtAlerts.take(5).forEach { alert ->
                     val severity = alert.severity
                     item {

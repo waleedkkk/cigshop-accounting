@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -40,14 +41,18 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.cigshop.accounting.core.auth.CurrentUser
 import com.cigshop.accounting.core.data.AuditLogStore
+import com.cigshop.accounting.core.data.CheckStore
 import com.cigshop.accounting.core.data.InventoryStore
 import com.cigshop.accounting.core.data.Party
 import com.cigshop.accounting.core.data.PartyStore
 import com.cigshop.accounting.core.data.ProductItem
 import com.cigshop.accounting.core.data.ShiftStore
 import com.cigshop.accounting.core.data.TransactionStore
+import com.cigshop.accounting.core.data.TxItem
 import com.cigshop.accounting.core.data.UnitConversionHelper
+import com.cigshop.accounting.core.i18n.CurrencyConverter
 import com.cigshop.accounting.core.i18n.MoneyFormatter
+import com.cigshop.accounting.core.printing.ThermalPrinterManager
 import com.cigshop.accounting.core.subscription.SubscriptionManager
 import com.cigshop.accounting.feature.settings.SettingsStore
 import com.cigshop.accounting.feature.shifts.OpenShiftDialog
@@ -55,6 +60,9 @@ import com.cigshop.accounting.ui.barcode.InlineBarcodeCameraPreview
 import com.cigshop.accounting.ui.navigation.Screen
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 private data class PosCartEntry(
     val productId: String,
@@ -91,6 +99,10 @@ fun QuickPosScreen(
     var paymentMethod by remember { mutableStateOf("نقدي") }
     var isCredit by remember { mutableStateOf(false) }
     var receivedCashStr by remember { mutableStateOf("") }
+    var receivedCurrency by remember { mutableStateOf(MoneyFormatter.currencyCode) }
+    var checkNumber by remember { mutableStateOf("") }
+    var checkDueDaysStr by remember { mutableStateOf("30") }
+    var lastTx by remember { mutableStateOf<TxItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var hasCameraPermission by remember {
@@ -145,10 +157,15 @@ fun QuickPosScreen(
         }
     }
 
+    val baseCurrency = MoneyFormatter.currencyCode
+    val customRates = SettingsStore.exchangeRatesMap()
+    val effectiveRate = CurrencyConverter.rateToBase(receivedCurrency, baseCurrency, customRates)
+    val isForeignCash = receivedCurrency != baseCurrency
     val totalAmount = cartLineItems.fold(BigDecimal.ZERO) { acc, (_, li) -> acc + li.lineTotal }
     val receivedCash = try { BigDecimal(receivedCashStr) } catch (_: Exception) { BigDecimal.ZERO }
-    val changeDue = if (!isCredit && paymentMethod == "نقدي" && receivedCash > totalAmount) {
-        receivedCash - totalAmount
+    val receivedInBase = if (isForeignCash) CurrencyConverter.toBase(receivedCash, effectiveRate) else receivedCash
+    val changeDue = if (!isCredit && paymentMethod == "نقدي" && receivedInBase > totalAmount) {
+        receivedInBase - totalAmount
     } else BigDecimal.ZERO
 
     val availableProducts = InventoryStore.products.filter { p ->
@@ -203,6 +220,26 @@ fun QuickPosScreen(
                                         }
                                     )
                                 }
+                            }
+                        }
+                        if (lastTx != null) {
+                            IconButton(
+                                onClick = {
+                                    val tx = lastTx ?: return@IconButton
+                                    scope.launch {
+                                        val res = ThermalPrinterManager.printInvoice(context, tx)
+                                        snackbarHostState.showSnackbar(
+                                            res.exceptionOrNull()?.message ?: "✅ تم إرسال الإيصال للطابعة"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Print,
+                                    "طباعة آخر إيصال",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                         IconButton(
@@ -447,18 +484,48 @@ fun QuickPosScreen(
 
                     if (!isCredit && paymentMethod == "نقدي") {
                         Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CurrencyConverter.supportedCurrencies.forEach { info ->
+                                FilterChip(
+                                    selected = receivedCurrency == info.code,
+                                    onClick = { receivedCurrency = info.code },
+                                    label = { Text("${info.symbol} ${info.code}", fontSize = 11.sp) },
+                                    modifier = Modifier.height(30.dp)
+                                )
+                            }
+                        }
+                        if (isForeignCash) {
+                            val reqForeign = CurrencyConverter.fromBase(totalAmount, effectiveRate)
+                            Text(
+                                "المطلوب بالعملة: ${MoneyFormatter.formatInCurrency(reqForeign, receivedCurrency)} (السعر: ${effectiveRate.stripTrailingZeros().toPlainString()})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
-                                value = receivedCashStr,
-                                onValueChange = { receivedCashStr = it.filter { c -> c.isDigit() || c == '.' } },
-                                label = { Text("المبلغ المستلم", fontSize = 11.sp) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                OutlinedTextField(
+                                    value = receivedCashStr,
+                                    onValueChange = { receivedCashStr = it.filter { c -> c.isDigit() || c == '.' } },
+                                    label = { Text("المبلغ المستلم (${CurrencyConverter.symbolFor(receivedCurrency)})", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (isForeignCash && receivedCash > BigDecimal.ZERO) {
+                                    Text(
+                                        "المعادل: ${MoneyFormatter.format(receivedInBase)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("الباقي للزبون", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
@@ -467,6 +534,29 @@ fun QuickPosScreen(
                                     color = if (changeDue > BigDecimal.ZERO) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurface
                                 )
                             }
+                        }
+                    }
+
+                    if (!isCredit && paymentMethod == "شيك") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = checkNumber,
+                                onValueChange = { checkNumber = it },
+                                label = { Text("رقم الشيك", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f)
+                            )
+                            OutlinedTextField(
+                                value = checkDueDaysStr,
+                                onValueChange = { checkDueDaysStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("استحقاق (أيام)", fontSize = 11.sp) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
 
@@ -497,17 +587,48 @@ fun QuickPosScreen(
                             }
                             try {
                                 val partyName = selectedCustomer?.name ?: "زبون نقدي"
+                                val useForeign = !isCredit && paymentMethod == "نقدي" && isForeignCash
                                 val tx = TransactionStore.add(
                                     party = partyName,
                                     type = "بيع",
                                     subtotal = totalAmount,
                                     paid = if (isCredit) BigDecimal.ZERO else totalAmount,
                                     lineItems = items,
-                                    paymentMethod = if (isCredit) "" else paymentMethod
+                                    paymentMethod = if (isCredit) "" else paymentMethod,
+                                    currencyCode = if (useForeign) receivedCurrency else "",
+                                    exchangeRate = if (useForeign) effectiveRate else BigDecimal.ONE,
+                                    originalTotal = if (useForeign) CurrencyConverter.fromBase(totalAmount, effectiveRate) else null
                                 )
+                                if (!isCredit && paymentMethod == "شيك") {
+                                    val cal = Calendar.getInstance()
+                                    cal.add(Calendar.DAY_OF_MONTH, (checkDueDaysStr.toIntOrNull() ?: 30).coerceAtLeast(0))
+                                    val checkDue = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(cal.time)
+                                    CheckStore.add(
+                                        direction = "INCOMING",
+                                        checkNumber = checkNumber,
+                                        bankName = "",
+                                        partyName = partyName,
+                                        amount = tx.total,
+                                        dueDate = checkDue,
+                                        txId = tx.id,
+                                        paymentId = "tx:${tx.id}"
+                                    )
+                                }
+                                lastTx = tx
                                 AuditLogStore.log("إضافة", "بيع سريع POS", "$partyName — ${MoneyFormatter.format(tx.total)}")
                                 cart.clear()
                                 receivedCashStr = ""
+                                checkNumber = ""
+                                if (SettingsStore.autoPrintReceipt && SettingsStore.printerMac.isNotBlank()) {
+                                    scope.launch {
+                                        val printRes = ThermalPrinterManager.printInvoice(context, tx)
+                                        if (printRes.isFailure) {
+                                            snackbarHostState.showSnackbar(
+                                                printRes.exceptionOrNull()?.message ?: "تعذرت الطباعة التلقائية"
+                                            )
+                                        }
+                                    }
+                                }
                                 scope.launch {
                                     val res = snackbarHostState.showSnackbar(
                                         message = "✅ تم البيع (${MoneyFormatter.format(tx.total)})",

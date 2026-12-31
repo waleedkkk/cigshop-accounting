@@ -176,7 +176,9 @@ internal fun FabCustomizationSection(
                     "expense" to "🧾 مصروف سريع",
                     "product" to "📦 إضافة منتج",
                     "party" to "👤 إضافة زبون/مورد",
-                    "delivery" to "🚚 توصيلة جديدة"
+                    "delivery" to "🚚 توصيلة جديدة",
+                    "checks" to "🧾 الشيكات المؤجلة",
+                    "stocktake" to "📋 الجرد والتوالف"
                 )
                 val enabledSet = SettingsStore.fabActions.split(",").filter { it.isNotBlank() }.toMutableSet()
 

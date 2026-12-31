@@ -1,11 +1,14 @@
 package com.cigshop.accounting.feature.parties
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
@@ -17,11 +20,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.cigshop.accounting.core.data.CheckStore
 import com.cigshop.accounting.core.data.TransactionStore
 import com.cigshop.accounting.core.data.TxItem
 import com.cigshop.accounting.core.data.PaymentStore
 import com.cigshop.accounting.core.data.PaymentRecord
 import com.cigshop.accounting.core.data.PartyStore
+import com.cigshop.accounting.core.i18n.CurrencyConverter
 import com.cigshop.accounting.core.i18n.MoneyFormatter
 import com.cigshop.accounting.ui.components.EmptyState
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +42,9 @@ import java.io.File
 import com.cigshop.accounting.core.notifications.DebtReminderHelper
 import com.cigshop.accounting.feature.settings.SettingsStore
 import java.math.BigDecimal
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 @Composable
 fun PartyStatementScreen(
@@ -247,8 +255,36 @@ fun PartyStatementScreen(
             partyName = partyName,
             unpaidTransactions = partyTransactions.filter { it.due > BigDecimal.ZERO },
             onDismiss = { showPaymentDialog = false },
-            onConfirm = { txId, amount, method, notes ->
-                TransactionStore.recordPayment(txId, amount, method, notes)
+            onConfirm = { txId, amount, method, notes, extras ->
+                TransactionStore.recordPayment(
+                    id = txId,
+                    additionalPayment = amount,
+                    paymentMethod = method,
+                    notes = notes,
+                    currencyCode = extras.currencyCode,
+                    exchangeRate = extras.exchangeRate,
+                    originalAmount = extras.originalAmount
+                )
+                if (method == "شيك" && amount > BigDecimal.ZERO) {
+                    val cal = Calendar.getInstance()
+                    cal.add(Calendar.DAY_OF_MONTH, extras.checkDueDays.coerceAtLeast(0))
+                    val checkDue = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(cal.time)
+                    val direction = if (PartyStore.suppliers.any { it.name == partyName }) "OUTGOING" else "INCOMING"
+                    CheckStore.add(
+                        direction = direction,
+                        checkNumber = extras.checkNumber,
+                        bankName = extras.checkBankName,
+                        partyName = partyName,
+                        amount = amount,
+                        dueDate = checkDue,
+                        currencyCode = extras.currencyCode,
+                        exchangeRate = extras.exchangeRate,
+                        originalAmount = extras.originalAmount,
+                        txId = txId,
+                        paymentId = "tx:$txId",
+                        notes = notes
+                    )
+                }
                 showPaymentDialog = false
             }
         )
@@ -301,26 +337,50 @@ private fun StatementRow(tx: TxItem) {
     }
 }
 
+private data class PaymentExtras(
+    val currencyCode: String = "",
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val originalAmount: BigDecimal? = null,
+    val checkNumber: String = "",
+    val checkBankName: String = "",
+    val checkDueDays: Int = 30
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecordPaymentDialog(
     partyName: String,
     unpaidTransactions: List<TxItem>,
     onDismiss: () -> Unit,
-    onConfirm: (String, BigDecimal, String, String) -> Unit
+    onConfirm: (String, BigDecimal, String, String, PaymentExtras) -> Unit
 ){
     var selectedTxId by remember { mutableStateOf(unpaidTransactions.firstOrNull()?.id ?: "") }
     var amountStr by remember { mutableStateOf("") }
     var dropdownExpanded by remember { mutableStateOf(false) }
     var selectedMethod by remember { mutableStateOf("نقدي") }
     var notes by remember { mutableStateOf("") }
+    val baseCurrency = MoneyFormatter.currencyCode
+    var entryCurrency by remember { mutableStateOf(baseCurrency) }
+    var exchangeRateStr by remember { mutableStateOf("1") }
+    var checkNumber by remember { mutableStateOf("") }
+    var checkBankName by remember { mutableStateOf(CheckStore.regionalBanks.firstOrNull().orEmpty()) }
+    var checkDueDaysStr by remember { mutableStateOf("30") }
     val selectedTx = unpaidTransactions.find { it.id == selectedTxId }
+    val isForeign = entryCurrency != baseCurrency
+    val parsedRate = (try { BigDecimal(exchangeRateStr) } catch (_: Exception) { BigDecimal.ONE }).let {
+        if (it > BigDecimal.ZERO) it else BigDecimal.ONE
+    }
+    val enteredAmount = try { BigDecimal(amountStr) } catch (_: Exception) { BigDecimal.ZERO }
+    val amountBase = if (isForeign) CurrencyConverter.toBase(enteredAmount, parsedRate) else enteredAmount
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("تسجيل دفعة لـ $partyName", textAlign = TextAlign.Start, modifier = Modifier.fillMaxWidth()) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 ExposedDropdownMenuBox(expanded = dropdownExpanded, onExpandedChange = { dropdownExpanded = it }) {
                     OutlinedTextField(
                         value = selectedTx?.let { "${it.type} — ${MoneyFormatter.format(it.total)} (متبقي: ${MoneyFormatter.format(it.due)})" } ?: "",
@@ -345,22 +405,81 @@ private fun RecordPaymentDialog(
                         }
                     }
                 }
+                Text("العملة", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CurrencyConverter.supportedCurrencies.forEach { info ->
+                        FilterChip(
+                            selected = entryCurrency == info.code,
+                            onClick = {
+                                entryCurrency = info.code
+                                val defaultRate = CurrencyConverter.rateToBase(info.code, baseCurrency, SettingsStore.exchangeRatesMap())
+                                exchangeRateStr = defaultRate.stripTrailingZeros().toPlainString()
+                            },
+                            label = { Text("${info.symbol} ${info.code}", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                if (isForeign) {
+                    OutlinedTextField(
+                        value = exchangeRateStr,
+                        onValueChange = { exchangeRateStr = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("سعر الصرف (1 $entryCurrency = ? ${MoneyFormatter.currencySymbol})") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
                 OutlinedTextField(
                     value = amountStr,
-                    onValueChange = { amountStr = it },
-                    label = { Text("مبلغ الدفعة (₪)") },
+                    onValueChange = { amountStr = it.filter { c -> c.isDigit() || c == '.' } },
+                    label = { Text("مبلغ الدفعة (${CurrencyConverter.symbolFor(entryCurrency)})") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
+                if (isForeign && enteredAmount > BigDecimal.ZERO) {
+                    Text("المعادل: ${MoneyFormatter.format(amountBase)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
                 // Payment method chips
                 Text("طريقة الدفع", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     PaymentStore.methods.forEach { method ->
                         FilterChip(
                             selected = selectedMethod == method,
                             onClick = { selectedMethod = method },
                             label = { Text(method) }
+                        )
+                    }
+                }
+                if (selectedMethod == "شيك") {
+                    OutlinedTextField(
+                        value = checkNumber,
+                        onValueChange = { checkNumber = it },
+                        label = { Text("رقم الشيك") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = checkBankName,
+                            onValueChange = { checkBankName = it },
+                            label = { Text("اسم البنك") },
+                            modifier = Modifier.weight(1.3f),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = checkDueDaysStr,
+                            onValueChange = { checkDueDaysStr = it.filter { c -> c.isDigit() } },
+                            label = { Text("الاستحقاق (أيام)") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                         )
                     }
                 }
@@ -377,10 +496,22 @@ private fun RecordPaymentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val amount = try { BigDecimal(amountStr) } catch (_: Exception) { BigDecimal.ZERO }
                     val maxDue = selectedTx?.due ?: BigDecimal.ZERO
-                    val clamped = amount.min(maxDue)
-                    if (clamped > BigDecimal.ZERO && selectedTxId.isNotBlank()) onConfirm(selectedTxId, clamped, selectedMethod, notes)
+                    val clamped = amountBase.min(maxDue)
+                    if (clamped > BigDecimal.ZERO && selectedTxId.isNotBlank()) {
+                        val origAmt = if (isForeign) {
+                            if (clamped < amountBase) CurrencyConverter.fromBase(clamped, parsedRate) else enteredAmount
+                        } else null
+                        val extras = PaymentExtras(
+                            currencyCode = if (isForeign) entryCurrency else "",
+                            exchangeRate = if (isForeign) parsedRate else BigDecimal.ONE,
+                            originalAmount = origAmt,
+                            checkNumber = checkNumber,
+                            checkBankName = checkBankName,
+                            checkDueDays = checkDueDaysStr.toIntOrNull() ?: 30
+                        )
+                        onConfirm(selectedTxId, clamped, selectedMethod, notes, extras)
+                    }
                 },
                 enabled = amountStr.isNotBlank() && selectedTxId.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
@@ -403,7 +534,7 @@ private fun PaymentRecordRow(payment: PaymentRecord) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(horizontalAlignment = Alignment.End) {
-                Text(MoneyFormatter.format(payment.amount), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = androidx.compose.ui.graphics.Color(0xFF2E7D32))
+                Text(MoneyFormatter.formatWithOriginal(payment.amount, payment.safeCurrencyCode, payment.originalAmount), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = androidx.compose.ui.graphics.Color(0xFF2E7D32))
                 Text(payment.date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

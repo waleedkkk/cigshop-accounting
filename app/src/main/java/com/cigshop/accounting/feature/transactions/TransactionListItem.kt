@@ -67,7 +67,17 @@ internal fun TransactionRow(
                         modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(accentColor).padding(horizontal = 5.dp, vertical = 1.dp)
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    Text(MoneyFormatter.format(tx.total), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(MoneyFormatter.format(tx.total), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                        val origTotal = tx.originalTotal
+                        if (tx.isForeignCurrency && origTotal != null) {
+                            Text(
+                                MoneyFormatter.formatInCurrency(origTotal, tx.safeCurrencyCode),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
                 // Row 2: Date + Employee + Info tags
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

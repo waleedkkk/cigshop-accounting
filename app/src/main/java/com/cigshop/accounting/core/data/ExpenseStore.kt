@@ -40,7 +40,10 @@ data class ExpItem(
     val deletedAt: Long? = null,
     val createdByUid: String = "",
     val createdByName: String = "",
-    val shiftId: String? = null
+    val shiftId: String? = null,
+    val currencyCode: String = "",
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val originalAmount: BigDecimal? = null
 ) {
     val safeDueDate: String get() = dueDate ?: ""
     val safePaymentMethod: String get() = paymentMethod ?: ""
@@ -50,6 +53,12 @@ data class ExpItem(
     val safeCreatedByUid: String get() = createdByUid ?: ""
     @Suppress("USELESS_ELVIS")
     val safeCreatedByName: String get() = createdByName ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCurrencyCode: String get() = currencyCode ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeExchangeRate: BigDecimal get() = (exchangeRate ?: BigDecimal.ONE).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE }
+    val isForeignCurrency: Boolean
+        get() = safeCurrencyCode.isNotBlank() && originalAmount != null && originalAmount > BigDecimal.ZERO
 }
 
 object ExpenseStore {
@@ -154,7 +163,7 @@ object ExpenseStore {
         return status to statusLabel
     }
 
-    fun add(category: String, notes: String, amount: BigDecimal, paid: BigDecimal, dueDate: String = "", paymentMethod: String = "", isRecurring: Boolean = false, recurringFrequency: String = "", isVariableAmount: Boolean = false): ExpItem? {
+    fun add(category: String, notes: String, amount: BigDecimal, paid: BigDecimal, dueDate: String = "", paymentMethod: String = "", isRecurring: Boolean = false, recurringFrequency: String = "", isVariableAmount: Boolean = false, currencyCode: String = "", exchangeRate: BigDecimal = BigDecimal.ONE, originalAmount: BigDecimal? = null): ExpItem? {
         val role = CurrentUser.user?.role?.let { Role.fromString(it) } ?: return null
         if (!PermissionPolicy.canAddExpense(role)) return null
         require(amount > BigDecimal.ZERO) { "مبلغ المصروف يجب أن يكون أكبر من صفر" }
@@ -181,7 +190,10 @@ object ExpenseStore {
             updatedAt = System.currentTimeMillis(),
             createdByUid = CurrentUser.actorUid,
             createdByName = CurrentUser.actorName,
-            shiftId = ShiftStore.activeShiftId
+            shiftId = ShiftStore.activeShiftId,
+            currencyCode = currencyCode.trim(),
+            exchangeRate = if (exchangeRate > BigDecimal.ZERO) exchangeRate else BigDecimal.ONE,
+            originalAmount = originalAmount
         )
         expenses.add(0, exp)
         persistSingle(exp)

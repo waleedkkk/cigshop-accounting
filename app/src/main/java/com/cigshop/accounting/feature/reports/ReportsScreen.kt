@@ -60,10 +60,14 @@ fun ReportsScreen(modifier: Modifier = Modifier) {
     val customDate = CustomDateHolder.selectedDate
     val transactions = remember(dateFilter, customDate, TransactionStore.transactions.size) { TransactionStore.filteredByDate(dateFilter) }
     val expenses = remember(dateFilter, customDate, ExpenseStore.expenses.size) { ExpenseStore.filteredByDate(dateFilter) }
+    val stockAdjustments = remember(dateFilter, customDate, com.cigshop.accounting.core.data.StockAdjustmentStore.adjustments.size) {
+        com.cigshop.accounting.core.data.StockAdjustmentStore.filteredByDate(dateFilter)
+    }
 
     val snapshot = remember(
         transactions,
         expenses,
+        stockAdjustments,
         InventoryStore.products.size,
         PartyStore.customers.size,
         PartyStore.suppliers.size,
@@ -75,7 +79,8 @@ fun ReportsScreen(modifier: Modifier = Modifier) {
             products = InventoryStore.products.toList(),
             customers = PartyStore.customers.toList(),
             suppliers = PartyStore.suppliers.toList(),
-            lowStockThreshold = SettingsStore.lowStockThreshold
+            lowStockThreshold = SettingsStore.lowStockThreshold,
+            stockAdjustments = stockAdjustments
         )
     }
 
@@ -204,6 +209,10 @@ fun ReportsScreen(modifier: Modifier = Modifier) {
                     ReportRow("الربح الإجمالي", MoneyFormatter.format(snapshot.grossProfit), valueColor = if (snapshot.grossProfit >= BigDecimal.ZERO) greenColor else redColor)
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     ReportRow("إجمالي المصروفات", MoneyFormatter.format(snapshot.totalExpenses))
+                    if (snapshot.damagedLossTotal > BigDecimal.ZERO) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        ReportRow("التوالف وفروقات الجرد", "- ${MoneyFormatter.format(snapshot.damagedLossTotal)}", valueColor = redColor)
+                    }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     ReportRow("صافي الربح", MoneyFormatter.format(snapshot.netProfit), valueColor = if (snapshot.netProfit >= BigDecimal.ZERO) greenColor else redColor, bold = true)
                 }

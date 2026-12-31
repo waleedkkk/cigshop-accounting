@@ -2,6 +2,7 @@ package com.cigshop.accounting.feature.expenses
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +34,7 @@ import com.cigshop.accounting.core.data.AuditLogStore
 import com.cigshop.accounting.core.data.ExpItem
 import com.cigshop.accounting.ui.navigation.Screen
 import com.cigshop.accounting.core.data.ExpenseStore
+import com.cigshop.accounting.core.i18n.CurrencyConverter
 import com.cigshop.accounting.core.i18n.MoneyFormatter
 import com.cigshop.accounting.ui.components.ConfirmDeleteDialog
 import com.cigshop.accounting.ui.components.EmptyState
@@ -159,8 +161,8 @@ fun ExpensesScreen(
     if (showAddDialog) {
         AddExpenseDialog(
             onDismiss = { showAddDialog = false },
-            onConfirm = { category, notes, amount, paid, dueDate, paymentMethod, isRecurring, recurringFrequency, isVariableAmount ->
-                ExpenseStore.add(category, notes, amount, paid, dueDate, paymentMethod, isRecurring, recurringFrequency, isVariableAmount)
+            onConfirm = { category, notes, amount, paid, dueDate, paymentMethod, isRecurring, recurringFrequency, isVariableAmount, currencyCode, exchangeRate, originalAmount ->
+                ExpenseStore.add(category, notes, amount, paid, dueDate, paymentMethod, isRecurring, recurringFrequency, isVariableAmount, currencyCode, exchangeRate, originalAmount)
                 AuditLogStore.log("إضافة", "مصروف $category", "${MoneyFormatter.format(amount)}")
                 showAddDialog = false
             }
@@ -275,7 +277,7 @@ private fun ExpenseRow(expense: ExpItem, onEdit: () -> Unit, onDelete: () -> Uni
                     if (expense.isRecurring) Text(" 🔄 ${expense.safeRecurringFrequency}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     if (expense.isVariableAmount) Text(" 📊", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                     Spacer(modifier = Modifier.weight(1f))
-                    Text(MoneyFormatter.format(expense.amount), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                    Text(MoneyFormatter.formatWithOriginal(expense.amount, expense.safeCurrencyCode, expense.originalAmount), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(expense.statusLabel, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp), color = Color.White,
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(statusColor).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -311,7 +313,7 @@ private fun ExpenseRow(expense: ExpItem, onEdit: () -> Unit, onDelete: () -> Uni
 }
 
 @Composable
-private fun AddExpenseDialog(onDismiss: () -> Unit, onConfirm: (String, String, BigDecimal, BigDecimal, String, String, Boolean, String, Boolean) -> Unit) {
+private fun AddExpenseDialog(onDismiss: () -> Unit, onConfirm: (String, String, BigDecimal, BigDecimal, String, String, Boolean, String, Boolean, String, BigDecimal, BigDecimal?) -> Unit) {
     var selectedCategory by remember { mutableStateOf(ExpenseStore.categories[0]) }
     var notes by remember { mutableStateOf("") }
     var amountStr by remember { mutableStateOf("") }
@@ -322,6 +324,15 @@ private fun AddExpenseDialog(onDismiss: () -> Unit, onConfirm: (String, String, 
     var isRecurring by remember { mutableStateOf(false) }
     var recurringFrequency by remember { mutableStateOf("شهري") }
     var isVariableAmount by remember { mutableStateOf(false) }
+    val baseCurrency = MoneyFormatter.currencyCode
+    var entryCurrency by remember { mutableStateOf(baseCurrency) }
+    var exchangeRateStr by remember { mutableStateOf("1") }
+    val isForeign = entryCurrency != baseCurrency
+    val parsedRate = (try { BigDecimal(exchangeRateStr) } catch (_: Exception) { BigDecimal.ONE }).let {
+        if (it > BigDecimal.ZERO) it else BigDecimal.ONE
+    }
+    val enteredAmount = try { BigDecimal(amountStr) } catch (_: Exception) { BigDecimal.ZERO }
+    val baseAmountPreview = if (isForeign) CurrencyConverter.toBase(enteredAmount, parsedRate) else enteredAmount
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -339,7 +350,37 @@ private fun AddExpenseDialog(onDismiss: () -> Unit, onConfirm: (String, String, 
                         FilterChip(selected = selectedCategory == cat, onClick = { selectedCategory = cat }, label = { Text(cat, style = MaterialTheme.typography.labelSmall) })
                     }
                 }
-                OutlinedTextField(value = amountStr, onValueChange = { amountStr = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("💰 المبلغ (₪)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                Text("💱 العملة:", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CurrencyConverter.supportedCurrencies.forEach { info ->
+                        FilterChip(
+                            selected = entryCurrency == info.code,
+                            onClick = {
+                                entryCurrency = info.code
+                                val defaultRate = CurrencyConverter.rateToBase(info.code, baseCurrency, SettingsStore.exchangeRatesMap())
+                                exchangeRateStr = defaultRate.stripTrailingZeros().toPlainString()
+                            },
+                            label = { Text("${info.symbol} ${info.code}", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                if (isForeign) {
+                    OutlinedTextField(
+                        value = exchangeRateStr,
+                        onValueChange = { exchangeRateStr = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("سعر الصرف (1 $entryCurrency = ? ${MoneyFormatter.currencySymbol})") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
+                OutlinedTextField(value = amountStr, onValueChange = { amountStr = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("💰 المبلغ (${CurrencyConverter.symbolFor(entryCurrency)})") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                if (isForeign && enteredAmount > BigDecimal.ZERO) {
+                    Text("المعادل: ${MoneyFormatter.format(baseAmountPreview)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("📝 ملاحظات") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Text("💳 حالة الدفع:", style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -349,9 +390,8 @@ private fun AddExpenseDialog(onDismiss: () -> Unit, onConfirm: (String, String, 
                 }
                 if (paymentMode == "جزئي") {
                     val partialAmount = try { java.math.BigDecimal(partialPaidStr) } catch (_: Exception) { java.math.BigDecimal.ZERO }
-                    val totalAmount = try { java.math.BigDecimal(amountStr) } catch (_: Exception) { java.math.BigDecimal.ZERO }
-                    OutlinedTextField(value = partialPaidStr, onValueChange = { partialPaidStr = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("💵 المبلغ المدفوع (₪)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = partialAmount > totalAmount && totalAmount > java.math.BigDecimal.ZERO)
-                    if (partialAmount > totalAmount && totalAmount > java.math.BigDecimal.ZERO) {
+                    OutlinedTextField(value = partialPaidStr, onValueChange = { partialPaidStr = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("💵 المبلغ المدفوع (${CurrencyConverter.symbolFor(entryCurrency)})") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = partialAmount > enteredAmount && enteredAmount > java.math.BigDecimal.ZERO)
+                    if (partialAmount > enteredAmount && enteredAmount > java.math.BigDecimal.ZERO) {
                         Text("⚠️ المبلغ المدفوع أكبر من الإجمالي — سيتم تعديله تلقائياً", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -411,19 +451,37 @@ private fun AddExpenseDialog(onDismiss: () -> Unit, onConfirm: (String, String, 
         confirmButton = {
             Button(
                 onClick = {
-                    val amount = try { BigDecimal(amountStr) } catch (_: Exception) { BigDecimal.ZERO }
-                    val paid = when (paymentMode) {
-                        "مدفوع" -> amount
-                        "جزئي" -> try { BigDecimal(partialPaidStr) } catch (_: Exception) { BigDecimal.ZERO }
+                    val amountEntered = try { BigDecimal(amountStr) } catch (_: Exception) { BigDecimal.ZERO }
+                    val amountBase = if (isForeign) CurrencyConverter.toBase(amountEntered, parsedRate) else amountEntered
+                    val partialEntered = try { BigDecimal(partialPaidStr) } catch (_: Exception) { BigDecimal.ZERO }
+                    val partialBase = if (isForeign) CurrencyConverter.toBase(partialEntered, parsedRate) else partialEntered
+                    val paidBase = when (paymentMode) {
+                        "مدفوع" -> amountBase
+                        "جزئي" -> partialBase
                         else -> BigDecimal.ZERO
-                    }.min(amount)
+                    }.min(amountBase)
                     val dueDateStr = if (paymentMode != "مدفوع") {
                         val days = dueDaysStr.toIntOrNull() ?: 7
                         val cal = java.util.Calendar.getInstance()
                         cal.add(java.util.Calendar.DAY_OF_MONTH, days)
                         java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US).format(cal.time)
                     } else ""
-                    if (amount > BigDecimal.ZERO) onConfirm(selectedCategory, notes, amount, paid, dueDateStr, selectedPaymentMethod, isRecurring, recurringFrequency, isVariableAmount)
+                    if (amountBase > BigDecimal.ZERO) {
+                        onConfirm(
+                            selectedCategory,
+                            notes,
+                            amountBase,
+                            paidBase,
+                            dueDateStr,
+                            selectedPaymentMethod,
+                            isRecurring,
+                            recurringFrequency,
+                            isVariableAmount,
+                            if (isForeign) entryCurrency else "",
+                            if (isForeign) parsedRate else BigDecimal.ONE,
+                            if (isForeign) amountEntered else null
+                        )
+                    }
                 },
                 enabled = amountStr.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)

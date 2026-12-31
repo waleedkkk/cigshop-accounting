@@ -225,6 +225,60 @@ interface ShiftDao {
 }
 
 @Dao
+interface CheckDao {
+    @Query("SELECT * FROM checks WHERE deletedAt IS NULL")
+    fun getActiveAll(): List<CheckEntity>
+
+    @Query("SELECT * FROM checks")
+    fun getAllIncludingDeleted(): List<CheckEntity>
+
+    @Query("SELECT * FROM checks WHERE id = :id LIMIT 1")
+    fun getById(id: String): CheckEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsert(entity: CheckEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertAll(entities: List<CheckEntity>)
+
+    @Query("UPDATE checks SET deletedAt = :deletedAt, updatedAt = :updatedAt WHERE id = :id")
+    fun softDelete(id: String, deletedAt: Long, updatedAt: Long)
+
+    @Query("SELECT COUNT(*) FROM checks")
+    fun countAll(): Int
+
+    @Query("DELETE FROM checks")
+    fun deleteAll()
+}
+
+@Dao
+interface StockAdjustmentDao {
+    @Query("SELECT * FROM stock_adjustments WHERE deletedAt IS NULL ORDER BY updatedAt DESC")
+    fun getActiveAll(): List<StockAdjustmentEntity>
+
+    @Query("SELECT * FROM stock_adjustments")
+    fun getAllIncludingDeleted(): List<StockAdjustmentEntity>
+
+    @Query("SELECT * FROM stock_adjustments WHERE id = :id LIMIT 1")
+    fun getById(id: String): StockAdjustmentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsert(entity: StockAdjustmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertAll(entities: List<StockAdjustmentEntity>)
+
+    @Query("UPDATE stock_adjustments SET deletedAt = :deletedAt, updatedAt = :updatedAt WHERE id = :id")
+    fun softDelete(id: String, deletedAt: Long, updatedAt: Long)
+
+    @Query("SELECT COUNT(*) FROM stock_adjustments")
+    fun countAll(): Int
+
+    @Query("DELETE FROM stock_adjustments")
+    fun deleteAll()
+}
+
+@Dao
 interface SyncOutboxDao {
     @Query("SELECT * FROM sync_outbox ORDER BY createdAt ASC")
     fun getAll(): List<SyncOutboxEntity>

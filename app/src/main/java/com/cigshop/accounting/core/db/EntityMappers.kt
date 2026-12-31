@@ -1,6 +1,7 @@
 package com.cigshop.accounting.core.db
 
 import com.cigshop.accounting.core.data.AuditEntry
+import com.cigshop.accounting.core.data.CheckItem
 import com.cigshop.accounting.core.data.DeliveryItem
 import com.cigshop.accounting.core.data.DeliveryLineItem
 import com.cigshop.accounting.core.data.ExpItem
@@ -9,6 +10,7 @@ import com.cigshop.accounting.core.data.PartyKind
 import com.cigshop.accounting.core.data.PaymentRecord
 import com.cigshop.accounting.core.data.ProductItem
 import com.cigshop.accounting.core.data.ShiftItem
+import com.cigshop.accounting.core.data.StockAdjustmentItem
 import com.cigshop.accounting.core.data.TxItem
 import com.cigshop.accounting.core.data.TxLineItem
 import com.cigshop.accounting.core.data.TxPaymentEntry
@@ -70,7 +72,10 @@ object EntityMappers {
         deletedAt = deletedAt,
         createdByUid = safeCreatedByUid,
         createdByName = safeCreatedByName,
-        shiftId = shiftId
+        shiftId = shiftId,
+        currencyCode = safeCurrencyCode,
+        exchangeRate = safeExchangeRate.toPlainString(),
+        originalTotal = originalTotal?.toPlainString()
     )
 
     fun TransactionEntity.toDomain(): TxItem = TxItem(
@@ -97,7 +102,10 @@ object EntityMappers {
         deletedAt = deletedAt,
         createdByUid = createdByUid,
         createdByName = createdByName,
-        shiftId = shiftId
+        shiftId = shiftId,
+        currencyCode = currencyCode,
+        exchangeRate = exchangeRate.toBigDecimalSafe().let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+        originalTotal = originalTotal?.toBigDecimalSafe()
     )
 
     // ── Expenses ──
@@ -121,7 +129,10 @@ object EntityMappers {
         deletedAt = deletedAt,
         createdByUid = safeCreatedByUid,
         createdByName = safeCreatedByName,
-        shiftId = shiftId
+        shiftId = shiftId,
+        currencyCode = safeCurrencyCode,
+        exchangeRate = safeExchangeRate.toPlainString(),
+        originalAmount = originalAmount?.toPlainString()
     )
 
     fun ExpenseEntity.toDomain(): ExpItem = ExpItem(
@@ -144,7 +155,10 @@ object EntityMappers {
         deletedAt = deletedAt,
         createdByUid = createdByUid,
         createdByName = createdByName,
-        shiftId = shiftId
+        shiftId = shiftId,
+        currencyCode = currencyCode,
+        exchangeRate = exchangeRate.toBigDecimalSafe().let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+        originalAmount = originalAmount?.toBigDecimalSafe()
     )
 
     // ── Products ──
@@ -236,7 +250,10 @@ object EntityMappers {
         deletedAt = deletedAt,
         createdByUid = safeCreatedByUid,
         createdByName = safeCreatedByName,
-        shiftId = shiftId
+        shiftId = shiftId,
+        currencyCode = safeCurrencyCode,
+        exchangeRate = safeExchangeRate.toPlainString(),
+        originalAmount = originalAmount?.toPlainString()
     )
 
     fun PaymentEntity.toDomain(): PaymentRecord = PaymentRecord(
@@ -251,7 +268,10 @@ object EntityMappers {
         deletedAt = deletedAt,
         createdByUid = createdByUid,
         createdByName = createdByName,
-        shiftId = shiftId
+        shiftId = shiftId,
+        currencyCode = currencyCode,
+        exchangeRate = exchangeRate.toBigDecimalSafe().let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+        originalAmount = originalAmount?.toBigDecimalSafe()
     )
 
     // ── Deliveries ──
@@ -359,6 +379,88 @@ object EntityMappers {
         txCount = txCount,
         status = status,
         notes = notes,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt
+    )
+
+    // ── Checks ──
+    fun CheckItem.toEntity(): CheckEntity = CheckEntity(
+        id = id,
+        direction = direction,
+        checkNumber = checkNumber,
+        bankName = bankName,
+        partyName = partyName,
+        amount = amount.toPlainString(),
+        currencyCode = safeCurrencyCode,
+        exchangeRate = safeExchangeRate.toPlainString(),
+        originalAmount = originalAmount?.toPlainString(),
+        issueDate = issueDate,
+        dueDate = dueDate,
+        status = status,
+        txId = txId,
+        paymentId = paymentId,
+        notes = notes,
+        createdByUid = safeCreatedByUid,
+        createdByName = safeCreatedByName,
+        shiftId = shiftId,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt
+    )
+
+    fun CheckEntity.toDomain(): CheckItem = CheckItem(
+        id = id,
+        direction = direction,
+        checkNumber = checkNumber,
+        bankName = bankName,
+        partyName = partyName,
+        amount = amount.toBigDecimalSafe(),
+        currencyCode = currencyCode,
+        exchangeRate = exchangeRate.toBigDecimalSafe().let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+        originalAmount = originalAmount?.toBigDecimalSafe(),
+        issueDate = issueDate,
+        dueDate = dueDate,
+        status = status,
+        txId = txId,
+        paymentId = paymentId,
+        notes = notes,
+        createdByUid = createdByUid,
+        createdByName = createdByName,
+        shiftId = shiftId,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt
+    )
+
+    // ── Stock Adjustments ──
+    fun StockAdjustmentItem.toEntity(): StockAdjustmentEntity = StockAdjustmentEntity(
+        id = id,
+        date = date,
+        productId = productId,
+        productName = productName,
+        reason = reason,
+        quantityDelta = quantityDelta,
+        unitCost = safeUnitCost.toPlainString(),
+        totalLossValue = safeTotalLossValue.toPlainString(),
+        notes = notes,
+        createdByUid = safeCreatedByUid,
+        createdByName = safeCreatedByName,
+        shiftId = shiftId,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt
+    )
+
+    fun StockAdjustmentEntity.toDomain(): StockAdjustmentItem = StockAdjustmentItem(
+        id = id,
+        date = date,
+        productId = productId,
+        productName = productName,
+        reason = reason,
+        quantityDelta = quantityDelta,
+        unitCost = unitCost.toBigDecimalSafe(),
+        totalLossValue = totalLossValue.toBigDecimalSafe(),
+        notes = notes,
+        createdByUid = createdByUid,
+        createdByName = createdByName,
+        shiftId = shiftId,
         updatedAt = updatedAt,
         deletedAt = deletedAt
     )

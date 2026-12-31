@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.sp
 import com.cigshop.accounting.core.data.AuditLogStore
 import com.cigshop.accounting.core.data.InventoryStore
 import com.cigshop.accounting.core.data.ProductItem
+import com.cigshop.accounting.core.data.StockAdjustmentStore
+import com.cigshop.accounting.core.data.StocktakeCalculator
 import java.math.RoundingMode
 import com.cigshop.accounting.core.i18n.MoneyFormatter
 import com.cigshop.accounting.core.auth.CurrentUser
@@ -189,20 +191,30 @@ fun InventoryScreen(modifier: Modifier = Modifier, autoOpenAdd: Boolean = false,
             }
             if (CurrentUser.canEditData) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Button(
-                    onClick = {
-                        if (!SubscriptionManager.canAddProduct()) {
-                            subscriptionLimitMessage = "⚠️ وصلت للحد الأقصى (${SubscriptionManager.productLimit} منتج) في الباقة المجانية. تواصل مع المسؤول للترقية."
-                        } else {
-                            showAddDialog = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(36.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(0.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                ) {
-                    Text("+ إضافة منتج", fontSize = 13.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (!SubscriptionManager.canAddProduct()) {
+                                subscriptionLimitMessage = "⚠️ وصلت للحد الأقصى (${SubscriptionManager.productLimit} منتج) في الباقة المجانية. تواصل مع المسؤول للترقية."
+                            } else {
+                                showAddDialog = true
+                            }
+                        },
+                        modifier = Modifier.weight(1.2f).height(36.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("+ إضافة منتج", fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onNavigate(Screen.Stocktake.route) },
+                        modifier = Modifier.weight(1f).height(36.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text("📋 جرد وتوالف", fontSize = 12.sp, maxLines = 1)
+                    }
                 }
             }
         }
@@ -424,7 +436,7 @@ fun InventoryScreen(modifier: Modifier = Modifier, autoOpenAdd: Boolean = false,
             product = p,
             onDismiss = { adjustingProduct = null },
             onAdjust = { delta, reason ->
-                InventoryStore.adjustStock(p.id, delta)
+                StockAdjustmentStore.recordAdjustment(p, delta, reason)
                 AuditLogStore.log("تعديل مخزون", "منتج", "${p.name}: ${if (delta >= 0) "+$delta" else "$delta"} ($reason)")
                 adjustingProduct = null
             }
@@ -1269,12 +1281,20 @@ private fun StockAdjustmentDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (newStock <= 0) Color(0xFF880000) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val impact = StocktakeCalculator.calculateImpact(delta, product.safeCostPrice, isKilo)
+                if (delta < 0 && impact > BigDecimal.ZERO) {
+                    Text(
+                        "قيمة الخسارة التقديرية: ${MoneyFormatter.format(impact)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Text("السبب:", style = MaterialTheme.typography.labelMedium)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("جرد", "تلف", "أخرى").forEach { reason ->
+                    StockAdjustmentStore.reasons.forEach { reason ->
                         FilterChip(
                             selected = selectedReason == reason,
                             onClick = { selectedReason = reason },

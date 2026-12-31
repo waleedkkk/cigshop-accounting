@@ -89,6 +89,9 @@ object SupabaseSyncService {
         obj.addProperty("discount_type", tx.discountType)
         obj.addProperty("discount_value", tx.discountValue.toPlainString())
         if (includeTaxPercent) obj.addProperty("tax_percent", tx.taxPercent.toPlainString())
+        obj.addProperty("currency_code", tx.safeCurrencyCode)
+        obj.addProperty("exchange_rate", tx.safeExchangeRate.toPlainString())
+        if (tx.originalTotal != null) obj.addProperty("original_total", tx.originalTotal.toPlainString()) else obj.add("original_total", JsonNull.INSTANCE)
         obj.addProperty("created_by_uid", tx.safeCreatedByUid)
         obj.addProperty("created_by_name", tx.safeCreatedByName)
         if (!tx.shiftId.isNullOrBlank()) obj.addProperty("shift_id", tx.shiftId) else obj.add("shift_id", JsonNull.INSTANCE)
@@ -142,6 +145,9 @@ object SupabaseSyncService {
         obj.addProperty("recurring_frequency", exp.safeRecurringFrequency)
         obj.addProperty("last_generated", exp.safeLastGenerated)
         obj.addProperty("is_variable_amount", exp.isVariableAmount)
+        obj.addProperty("currency_code", exp.safeCurrencyCode)
+        obj.addProperty("exchange_rate", exp.safeExchangeRate.toPlainString())
+        if (exp.originalAmount != null) obj.addProperty("original_amount", exp.originalAmount.toPlainString()) else obj.add("original_amount", JsonNull.INSTANCE)
         obj.addProperty("created_by_uid", exp.safeCreatedByUid)
         obj.addProperty("created_by_name", exp.safeCreatedByName)
         if (!exp.shiftId.isNullOrBlank()) obj.addProperty("shift_id", exp.shiftId) else obj.add("shift_id", JsonNull.INSTANCE)
@@ -207,11 +213,62 @@ object SupabaseSyncService {
         obj.addProperty("method", pay.method)
         obj.addProperty("notes", pay.notes)
         if (pay.txId != null) obj.addProperty("tx_id", pay.txId) else obj.add("tx_id", JsonNull.INSTANCE)
+        obj.addProperty("currency_code", pay.safeCurrencyCode)
+        obj.addProperty("exchange_rate", pay.safeExchangeRate.toPlainString())
+        if (pay.originalAmount != null) obj.addProperty("original_amount", pay.originalAmount.toPlainString()) else obj.add("original_amount", JsonNull.INSTANCE)
         obj.addProperty("created_by_uid", pay.safeCreatedByUid)
         obj.addProperty("created_by_name", pay.safeCreatedByName)
         if (!pay.shiftId.isNullOrBlank()) obj.addProperty("shift_id", pay.shiftId) else obj.add("shift_id", JsonNull.INSTANCE)
         obj.addProperty("updated_at", pay.updatedAt)
         obj.addDeletedAt(pay.deletedAt)
+        obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
+        return obj.toString()
+    }
+
+    private fun checkToJson(c: CheckItem, ownerPhone: String): String {
+        val obj = JsonObject()
+        obj.addProperty("id", c.id)
+        obj.addProperty("direction", c.direction)
+        obj.addProperty("check_number", c.checkNumber)
+        obj.addProperty("bank_name", c.bankName)
+        obj.addProperty("party_name", c.partyName)
+        obj.addProperty("amount", c.amount.toPlainString())
+        obj.addProperty("currency_code", c.safeCurrencyCode)
+        obj.addProperty("exchange_rate", c.safeExchangeRate.toPlainString())
+        if (c.originalAmount != null) obj.addProperty("original_amount", c.originalAmount.toPlainString()) else obj.add("original_amount", JsonNull.INSTANCE)
+        obj.addProperty("issue_date", c.issueDate)
+        obj.addProperty("due_date", c.dueDate)
+        obj.addProperty("status", c.status)
+        if (!c.txId.isNullOrBlank()) obj.addProperty("tx_id", c.txId) else obj.add("tx_id", JsonNull.INSTANCE)
+        if (!c.paymentId.isNullOrBlank()) obj.addProperty("payment_id", c.paymentId) else obj.add("payment_id", JsonNull.INSTANCE)
+        obj.addProperty("notes", c.notes)
+        obj.addProperty("created_by_uid", c.safeCreatedByUid)
+        obj.addProperty("created_by_name", c.safeCreatedByName)
+        if (!c.shiftId.isNullOrBlank()) obj.addProperty("shift_id", c.shiftId) else obj.add("shift_id", JsonNull.INSTANCE)
+        obj.addProperty("updated_at", c.updatedAt)
+        obj.addDeletedAt(c.deletedAt)
+        obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
+        return obj.toString()
+    }
+
+    private fun stockAdjustmentToJson(a: StockAdjustmentItem, ownerPhone: String): String {
+        val obj = JsonObject()
+        obj.addProperty("id", a.id)
+        obj.addProperty("date", a.date)
+        obj.addProperty("product_id", a.productId)
+        obj.addProperty("product_name", a.productName)
+        obj.addProperty("reason", a.reason)
+        obj.addProperty("quantity_delta", a.quantityDelta)
+        obj.addProperty("unit_cost", a.safeUnitCost.toPlainString())
+        obj.addProperty("total_loss_value", a.safeTotalLossValue.toPlainString())
+        obj.addProperty("notes", a.notes)
+        obj.addProperty("created_by_uid", a.safeCreatedByUid)
+        obj.addProperty("created_by_name", a.safeCreatedByName)
+        if (!a.shiftId.isNullOrBlank()) obj.addProperty("shift_id", a.shiftId) else obj.add("shift_id", JsonNull.INSTANCE)
+        obj.addProperty("updated_at", a.updatedAt)
+        obj.addDeletedAt(a.deletedAt)
         obj.addProperty("owner_phone", ownerPhone)
         obj.addOwnerUid()
         return obj.toString()
@@ -550,8 +607,46 @@ object SupabaseSyncService {
     suspend fun pushAllShifts(shifts: List<ShiftItem>, ownerPhone: String): Boolean =
         upsertBatch("shifts", shifts.map { shiftToJson(it, ownerPhone) })
 
+    suspend fun pushAllChecks(checks: List<CheckItem>, ownerPhone: String): Boolean =
+        upsertBatch("checks", checks.map { checkToJson(it, ownerPhone) })
+
+    suspend fun pushAllStockAdjustments(adjustments: List<StockAdjustmentItem>, ownerPhone: String): Boolean =
+        upsertBatch("stock_adjustments", adjustments.map { stockAdjustmentToJson(it, ownerPhone) })
+
     suspend fun pushAllUsers(users: List<UserAccount>, ownerPhone: String): Boolean =
         upsertBatch("users", users.map { userToJson(it) })
+
+    // ── Checks ────────────────────────────────────────────────────
+    fun upsertCheck(item: CheckItem) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("checks", checkToJson(item, op))
+        if (ok) LocalDatabaseManager.markSynced(CheckStore.TABLE_NAME, item.id, item.updatedAt)
+        else recordFailure("upsertCheck", item.id)
+    }
+
+    fun deleteCheck(id: String, deletedAt: Long = System.currentTimeMillis()) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("checks", tombstonePatchJson(id, op, deletedAt))
+        if (ok) LocalDatabaseManager.markSynced(CheckStore.TABLE_NAME, id, deletedAt)
+    }
+
+    // ── Stock Adjustments ─────────────────────────────────────────
+    fun upsertStockAdjustment(item: StockAdjustmentItem) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("stock_adjustments", stockAdjustmentToJson(item, op))
+        if (ok) LocalDatabaseManager.markSynced(StockAdjustmentStore.TABLE_NAME, item.id, item.updatedAt)
+        else recordFailure("upsertStockAdjustment", item.id)
+    }
+
+    fun deleteStockAdjustment(id: String, deletedAt: Long = System.currentTimeMillis()) = scope.launch {
+        val op = CurrentUser.ownerPhone
+        if (op.isBlank()) return@launch
+        val ok = SupabaseClient.upsertRow("stock_adjustments", tombstonePatchJson(id, op, deletedAt))
+        if (ok) LocalDatabaseManager.markSynced(StockAdjustmentStore.TABLE_NAME, id, deletedAt)
+    }
 
     // ── Shifts ────────────────────────────────────────────────────
     fun upsertShift(shift: ShiftItem) = scope.launch {
@@ -662,7 +757,7 @@ object SupabaseSyncService {
     fun wipeAllDataExceptUsers() = scope.launch {
         val op = CurrentUser.ownerPhone
         if (op.isBlank()) return@launch
-        listOf("transactions", "transaction_line_items", "expenses", "shifts", "products", "parties", "payments", "deliveries", "delivery_line_items", "audit_log").forEach {
+        listOf("transactions", "transaction_line_items", "expenses", "checks", "stock_adjustments", "shifts", "products", "parties", "payments", "deliveries", "delivery_line_items", "audit_log").forEach {
             SupabaseClient.deleteAll(it, op)
         }
     }
@@ -818,7 +913,10 @@ object SupabaseSyncService {
                         deletedAt = (raw["deleted_at"] as? Number)?.toLong(),
                         createdByUid = raw["created_by_uid"]?.toString() ?: "",
                         createdByName = raw["created_by_name"]?.toString() ?: "",
-                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() }
+                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        currencyCode = raw["currency_code"]?.toString() ?: "",
+                        exchangeRate = safeBD(raw["exchange_rate"]).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+                        originalTotal = raw["original_total"]?.let { safeBD(it) }
                     )
                 } catch (_: Exception) { null }
             }
@@ -891,7 +989,10 @@ object SupabaseSyncService {
                         deletedAt = (raw["deleted_at"] as? Number)?.toLong(),
                         createdByUid = raw["created_by_uid"]?.toString() ?: "",
                         createdByName = raw["created_by_name"]?.toString() ?: "",
-                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() }
+                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        currencyCode = raw["currency_code"]?.toString() ?: "",
+                        exchangeRate = safeBD(raw["exchange_rate"]).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+                        originalAmount = raw["original_amount"]?.let { safeBD(it) }
                     )
                 } catch (_: Exception) { null }
             }
@@ -997,12 +1098,89 @@ object SupabaseSyncService {
                         deletedAt = (raw["deleted_at"] as? Number)?.toLong(),
                         createdByUid = raw["created_by_uid"]?.toString() ?: "",
                         createdByName = raw["created_by_name"]?.toString() ?: "",
-                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() }
+                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        currencyCode = raw["currency_code"]?.toString() ?: "",
+                        exchangeRate = safeBD(raw["exchange_rate"]).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+                        originalAmount = raw["original_amount"]?.let { safeBD(it) }
                     )
                 } catch (_: Exception) { null }
             }
         } catch (e: Exception) {
             android.util.Log.e("SyncService", "fetchAllPayments FAILED", e)
+            null
+        }
+    }
+
+    fun fetchAllChecks(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<CheckItem>? {
+        val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
+        return try {
+            val json = SupabaseClient.fetchRowsSince("checks", filter, sinceUpdatedAt) ?: return null
+            if (json.isEmpty()) return emptyList()
+            val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
+                json, object : TypeToken<List<Map<String, Any?>>>() {}.type
+            ) ?: emptyList()
+            rawList.mapNotNull { raw ->
+                try {
+                    CheckItem(
+                        id = raw["id"]?.toString() ?: return@mapNotNull null,
+                        direction = raw["direction"]?.toString() ?: "INCOMING",
+                        checkNumber = raw["check_number"]?.toString() ?: "",
+                        bankName = raw["bank_name"]?.toString() ?: "",
+                        partyName = raw["party_name"]?.toString() ?: "",
+                        amount = safeBD(raw["amount"]),
+                        currencyCode = raw["currency_code"]?.toString() ?: "",
+                        exchangeRate = safeBD(raw["exchange_rate"]).let { if (it > BigDecimal.ZERO) it else BigDecimal.ONE },
+                        originalAmount = raw["original_amount"]?.let { safeBD(it) },
+                        issueDate = raw["issue_date"]?.toString() ?: "",
+                        dueDate = raw["due_date"]?.toString() ?: "",
+                        status = raw["status"]?.toString() ?: "PENDING",
+                        txId = raw["tx_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        paymentId = raw["payment_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        notes = raw["notes"]?.toString() ?: "",
+                        createdByUid = raw["created_by_uid"]?.toString() ?: "",
+                        createdByName = raw["created_by_name"]?.toString() ?: "",
+                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
+                    )
+                } catch (_: Exception) { null }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("SyncService", "fetchAllChecks FAILED", e)
+            null
+        }
+    }
+
+    fun fetchAllStockAdjustments(ownerPhone: String = "", sinceUpdatedAt: Long = 0L): List<StockAdjustmentItem>? {
+        val filter = if (ownerPhone.isNotBlank()) mapOf("owner_phone" to ownerPhone) else null
+        return try {
+            val json = SupabaseClient.fetchRowsSince("stock_adjustments", filter, sinceUpdatedAt) ?: return null
+            if (json.isEmpty()) return emptyList()
+            val rawList: List<Map<String, Any?>> = snakeGson.fromJson(
+                json, object : TypeToken<List<Map<String, Any?>>>() {}.type
+            ) ?: emptyList()
+            rawList.mapNotNull { raw ->
+                try {
+                    StockAdjustmentItem(
+                        id = raw["id"]?.toString() ?: return@mapNotNull null,
+                        date = raw["date"]?.toString() ?: "",
+                        productId = raw["product_id"]?.toString() ?: "",
+                        productName = raw["product_name"]?.toString() ?: "",
+                        reason = raw["reason"]?.toString() ?: "جرد",
+                        quantityDelta = (raw["quantity_delta"] as? Number)?.toInt() ?: 0,
+                        unitCost = safeBD(raw["unit_cost"]),
+                        totalLossValue = safeBD(raw["total_loss_value"]),
+                        notes = raw["notes"]?.toString() ?: "",
+                        createdByUid = raw["created_by_uid"]?.toString() ?: "",
+                        createdByName = raw["created_by_name"]?.toString() ?: "",
+                        shiftId = raw["shift_id"]?.toString()?.takeIf { it.isNotBlank() },
+                        updatedAt = (raw["updated_at"] as? Number)?.toLong() ?: 0L,
+                        deletedAt = (raw["deleted_at"] as? Number)?.toLong()
+                    )
+                } catch (_: Exception) { null }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("SyncService", "fetchAllStockAdjustments FAILED", e)
             null
         }
     }

@@ -4,6 +4,7 @@ import com.cigshop.accounting.core.data.ExpItem
 import com.cigshop.accounting.core.data.Party
 import com.cigshop.accounting.core.data.PartyKind
 import com.cigshop.accounting.core.data.ProductItem
+import com.cigshop.accounting.core.data.StockAdjustmentItem
 import com.cigshop.accounting.core.data.TxItem
 import com.cigshop.accounting.core.data.TxLineItem
 import com.cigshop.accounting.feature.reports.ReportsCalculator
@@ -134,5 +135,37 @@ class ReportsCalculatorTest {
         assertEquals("غير محدد", snap.salesByEmployee[1].name)
         assertEquals(1, snap.salesByEmployee[1].txCount)
         assertEquals(0, BigDecimal("40.00").compareTo(snap.salesByEmployee[1].totalSales))
+    }
+
+    @Test
+    fun `damagedLossTotal deducts negative stock adjustments from netProfit`() {
+        val sale = TxItem(
+            id = "t1", date = "31/12/2026", party = "زبون", type = "بيع",
+            subtotal = BigDecimal("100.00"), total = BigDecimal("100.00"),
+            paid = BigDecimal("100.00"), due = BigDecimal.ZERO,
+            status = "FULL", statusLabel = "مسدد",
+            lineItems = listOf(TxLineItem("p1", "علبة", 4, BigDecimal("25.00"), BigDecimal("100.00"), costAtSale = BigDecimal("15.00")))
+        )
+        val expense = ExpItem(
+            id = "e1", date = "31/12/2026", category = "إيجار", notes = "",
+            amount = BigDecimal("10.00"), paid = BigDecimal("10.00"), due = BigDecimal.ZERO,
+            status = "FULL", statusLabel = "مسدد"
+        )
+        val adjustments = listOf(
+            StockAdjustmentItem("a1", "31/12/2026", "p1", "علبة", "تلف", -1, BigDecimal("15.00"), BigDecimal("15.00")),
+            StockAdjustmentItem("a2", "31/12/2026", "p1", "علبة", "جرد", 2, BigDecimal("15.00"), BigDecimal("30.00"))
+        )
+        val snap = ReportsCalculator.compute(
+            transactions = listOf(sale),
+            expenses = listOf(expense),
+            products = emptyList(),
+            customers = emptyList(),
+            suppliers = emptyList(),
+            stockAdjustments = adjustments
+        )
+        // grossProfit = 100 - 60 = 40; expenses = 10; damagedLoss = 15; netProfit = 15
+        assertEquals(0, BigDecimal("40.00").compareTo(snap.grossProfit))
+        assertEquals(0, BigDecimal("15.00").compareTo(snap.damagedLossTotal))
+        assertEquals(0, BigDecimal("15.00").compareTo(snap.netProfit))
     }
 }

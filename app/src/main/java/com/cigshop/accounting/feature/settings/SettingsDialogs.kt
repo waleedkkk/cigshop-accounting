@@ -1,10 +1,25 @@
 package com.cigshop.accounting.feature.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import com.cigshop.accounting.core.auth.AuthSessionManager
 import com.cigshop.accounting.core.auth.CurrentUser
 import com.cigshop.accounting.core.auth.UserAccount
@@ -14,6 +29,8 @@ import com.cigshop.accounting.core.data.ExpenseStore
 import com.cigshop.accounting.core.data.InventoryStore
 import com.cigshop.accounting.core.data.PaymentStore
 import com.cigshop.accounting.core.data.TransactionStore
+import com.cigshop.accounting.core.i18n.CurrencyConverter
+import com.cigshop.accounting.core.i18n.MoneyFormatter
 import com.cigshop.accounting.core.persistence.BackupManager
 import com.cigshop.accounting.core.persistence.StorePersistence
 import com.cigshop.accounting.core.preferences.UserPreferencesRepository
@@ -24,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 
 @Composable
 internal fun SettingsDialogsHost(
@@ -93,7 +111,9 @@ internal fun SettingsDialogsHost(
     showAuditLogDialog: Boolean,
     onDismissAuditLog: () -> Unit,
     showBarcodeExportDialog: Boolean,
-    onDismissBarcodeExport: () -> Unit
+    onDismissBarcodeExport: () -> Unit,
+    showExchangeRatesDialog: Boolean,
+    onDismissExchangeRates: () -> Unit
 ) {
     if (showEditNameDialog) {
         TextEditDialog(
@@ -689,4 +709,96 @@ internal fun SettingsDialogsHost(
             }
         )
     }
+
+    if (showExchangeRatesDialog) {
+        ExchangeRatesDialog(
+            prefsRepo = prefsRepo,
+            scope = scope,
+            snackbarHostState = snackbarHostState,
+            onDismiss = onDismissExchangeRates
+        )
+    }
+}
+
+@Composable
+private fun ExchangeRatesDialog(
+    prefsRepo: UserPreferencesRepository,
+    scope: CoroutineScope,
+    snackbarHostState: SnackbarHostState,
+    onDismiss: () -> Unit
+) {
+    val baseCurrency = MoneyFormatter.currencyCode
+    val targetCurrencies = remember(baseCurrency) {
+        CurrencyConverter.supportedCurrencies.filter { it.code != baseCurrency }
+    }
+    val initialRates = remember(baseCurrency) { SettingsStore.exchangeRatesMap() }
+    val inputs = remember(baseCurrency) {
+        mutableStateMapOf<String, String>().apply {
+            targetCurrencies.forEach { info ->
+                val current = CurrencyConverter.rateToBase(info.code, baseCurrency, initialRates)
+                put(info.code, current.stripTrailingZeros().toPlainString())
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("أسعار الصرف مقابل ${CurrencyConverter.symbolFor(baseCurrency)} ($baseCurrency)") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "أدخل قيمة وحدة واحدة من كل عملة بعملة المتجر الأساسية.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                targetCurrencies.forEach { info ->
+                    val raw = inputs[info.code].orEmpty()
+                    val parsed = (try { BigDecimal(raw) } catch (_: Exception) { BigDecimal.ZERO })
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedTextField(
+                            value = raw,
+                            onValueChange = { inputs[info.code] = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("1 ${info.nameAr} (${info.code}) = ? ${CurrencyConverter.symbolFor(baseCurrency)}") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (parsed > BigDecimal.ZERO) {
+                            val sample = CurrencyConverter.toBase(BigDecimal("100"), parsed)
+                            Text(
+                                "معاينة: 100 ${info.code} = ${MoneyFormatter.format(sample)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    targetCurrencies.forEach { info ->
+                        val parsed = try { BigDecimal(inputs[info.code].orEmpty()) } catch (_: Exception) { BigDecimal.ZERO }
+                        if (parsed > BigDecimal.ZERO) {
+                            SettingsStore.setExchangeRate(info.code, parsed)
+                        }
+                    }
+                    val json = SettingsStore.exchangeRatesJson
+                    onDismiss()
+                    scope.launch {
+                        prefsRepo.setExchangeRatesJson(json)
+                        SettingsStore.syncToCloud()
+                        snackbarHostState.showSnackbar("✅ تم حفظ أسعار الصرف")
+                    }
+                }
+            ) { Text("حفظ") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
+    )
 }

@@ -106,6 +106,10 @@ object CloudSyncManager {
         if (audits.isNotEmpty()) anyOk = SupabaseSyncService.pushAllAuditEntries(audits, op) && anyOk
         val shifts = db.shiftDao().getAllIncludingDeleted().map { it.toDomain() }
         if (shifts.isNotEmpty()) anyOk = SupabaseSyncService.pushAllShifts(shifts, op) && anyOk
+        val checks = db.checkDao().getAllIncludingDeleted().map { it.toDomain() }
+        if (checks.isNotEmpty()) anyOk = SupabaseSyncService.pushAllChecks(checks, op) && anyOk
+        val adjs = db.stockAdjustmentDao().getAllIncludingDeleted().map { it.toDomain() }
+        if (adjs.isNotEmpty()) anyOk = SupabaseSyncService.pushAllStockAdjustments(adjs, op) && anyOk
         return anyOk
     }
 
@@ -163,6 +167,18 @@ object CloudSyncManager {
             if (ok) entries.forEach { db.syncOutboxDao().deleteIfNotNewer(it.compositeKey, it.updatedAt) }
             else allOk = false
         }
+        byTable[CheckStore.TABLE_NAME]?.let { entries ->
+            val items = entries.mapNotNull { db.checkDao().getById(it.recordId)?.toDomain() }
+            val ok = if (items.isNotEmpty()) SupabaseSyncService.pushAllChecks(items, op) else true
+            if (ok) entries.forEach { db.syncOutboxDao().deleteIfNotNewer(it.compositeKey, it.updatedAt) }
+            else allOk = false
+        }
+        byTable[StockAdjustmentStore.TABLE_NAME]?.let { entries ->
+            val items = entries.mapNotNull { db.stockAdjustmentDao().getById(it.recordId)?.toDomain() }
+            val ok = if (items.isNotEmpty()) SupabaseSyncService.pushAllStockAdjustments(items, op) else true
+            if (ok) entries.forEach { db.syncOutboxDao().deleteIfNotNewer(it.compositeKey, it.updatedAt) }
+            else allOk = false
+        }
         return allOk
     }
 
@@ -176,6 +192,8 @@ object CloudSyncManager {
         ok = SupabaseSyncService.pushAllDeliveries(DeliveryStore.deliveries.toList(), op) || ok
         ok = SupabaseSyncService.pushAllAuditEntries(AuditLogStore.entries.toList(), op) || ok
         ok = SupabaseSyncService.pushAllShifts(ShiftStore.shifts.toList(), op) || ok
+        ok = SupabaseSyncService.pushAllChecks(CheckStore.checks.toList(), op) || ok
+        ok = SupabaseSyncService.pushAllStockAdjustments(StockAdjustmentStore.adjustments.toList(), op) || ok
         return ok
     }
 
@@ -311,6 +329,30 @@ object CloudSyncManager {
         } catch (e: Exception) { Log.e("CloudSync", "pullFromTables: shifts failed", e) }
 
         try {
+            val since = cursorFor(CheckStore.TABLE_NAME, db?.checkDao()?.countAll() ?: CheckStore.checks.size)
+            val remoteChecks = retryOperation { SupabaseSyncService.fetchAllChecks(op, since) }
+            if (remoteChecks != null) {
+                if (remoteChecks.isNotEmpty()) {
+                    withContext(Dispatchers.Main) { CheckStore.mergeRemoteDelta(remoteChecks, isFullPull = since == 0L) }
+                    advanceCursor(CheckStore.TABLE_NAME, since, remoteChecks.maxOf { it.updatedAt })
+                }
+                anySuccess = true
+            }
+        } catch (e: Exception) { Log.e("CloudSync", "pullFromTables: checks failed", e) }
+
+        try {
+            val since = cursorFor(StockAdjustmentStore.TABLE_NAME, db?.stockAdjustmentDao()?.countAll() ?: StockAdjustmentStore.adjustments.size)
+            val remoteAdjs = retryOperation { SupabaseSyncService.fetchAllStockAdjustments(op, since) }
+            if (remoteAdjs != null) {
+                if (remoteAdjs.isNotEmpty()) {
+                    withContext(Dispatchers.Main) { StockAdjustmentStore.mergeRemoteDelta(remoteAdjs, isFullPull = since == 0L) }
+                    advanceCursor(StockAdjustmentStore.TABLE_NAME, since, remoteAdjs.maxOf { it.updatedAt })
+                }
+                anySuccess = true
+            }
+        } catch (e: Exception) { Log.e("CloudSync", "pullFromTables: stock_adjustments failed", e) }
+
+        try {
             val remoteUsers = retryOperation { SupabaseSyncService.fetchAllUsersBlocking(op) }
             if (!remoteUsers.isNullOrEmpty()) {
                 withContext(Dispatchers.Main) {
@@ -343,6 +385,8 @@ object CloudSyncManager {
                 DeliveryStore.loadFromDisk()
                 AuditLogStore.loadFromDisk()
                 ShiftStore.loadFromDisk()
+                CheckStore.loadFromDisk()
+                StockAdjustmentStore.loadFromDisk()
             }
         }
         restored

@@ -271,7 +271,7 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
         floatingActionButton = {
             val navBackStack by navController.currentBackStackEntryAsState()
             val currentRoute = navBackStack?.destination?.route ?: ""
-            val hideFabRoutes = setOf(Screen.Support.route, Screen.Login.route, Screen.Invoice.route, Screen.QuickPos.route, Screen.Shifts.route)
+            val hideFabRoutes = setOf(Screen.Support.route, Screen.Login.route, Screen.Invoice.route, Screen.QuickPos.route, Screen.Shifts.route, Screen.Checks.route, Screen.Stocktake.route)
             val fabActionIds = SettingsStore.fabActions.split(",").filter { it.isNotBlank() }.toSet()
             if (isAuthenticated && SettingsStore.fabEnabled && fabActionIds.isNotEmpty() && currentRoute !in hideFabRoutes && FeatureFlagManager.isEnabled("fab_actions")) {
                 data class FabAction(val id: String, val icon: String, val color: Color, val route: String)
@@ -282,7 +282,9 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
                     FabAction("expense", "🧾", Color(0xFFC62828), "expenses?autoOpen=true"),
                     FabAction("product", "📦", Color(0xFF6A1B9A), "inventory?autoOpen=true"),
                     FabAction("party", "👤", Color(0xFFF9A825), "parties?autoOpen=true"),
-                    FabAction("delivery", "🚚", Color(0xFFE65100), "delivery_form")
+                    FabAction("delivery", "🚚", Color(0xFFE65100), "delivery_form"),
+                    FabAction("checks", "🧾", Color(0xFF1565C0), Screen.Checks.route),
+                    FabAction("stocktake", "📋", Color(0xFF00897B), Screen.Stocktake.route)
                 )
                 val fabFeatureMap = mapOf(
                     "expense" to "expenses",
@@ -684,6 +686,16 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
             }
             composable(Screen.Shifts.route) {
                 com.cigshop.accounting.feature.shifts.ShiftsScreen(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.Checks.route) {
+                com.cigshop.accounting.feature.checks.ChecksScreen(
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.Stocktake.route) {
+                com.cigshop.accounting.feature.inventory.StocktakeScreen(
                     onBack = { navController.popBackStack() }
                 )
             }

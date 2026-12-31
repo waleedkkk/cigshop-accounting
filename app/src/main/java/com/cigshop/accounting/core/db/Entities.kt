@@ -37,7 +37,10 @@ data class TransactionEntity(
     val deletedAt: Long? = null,
     val createdByUid: String = "",
     val createdByName: String = "",
-    val shiftId: String? = null
+    val shiftId: String? = null,
+    val currencyCode: String = "",
+    val exchangeRate: String = "1",
+    val originalTotal: String? = null
 )
 
 @Entity(
@@ -64,7 +67,10 @@ data class ExpenseEntity(
     val deletedAt: Long? = null,
     val createdByUid: String = "",
     val createdByName: String = "",
-    val shiftId: String? = null
+    val shiftId: String? = null,
+    val currencyCode: String = "",
+    val exchangeRate: String = "1",
+    val originalAmount: String? = null
 )
 
 @Entity(
@@ -128,7 +134,10 @@ data class PaymentEntity(
     val deletedAt: Long? = null,
     val createdByUid: String = "",
     val createdByName: String = "",
-    val shiftId: String? = null
+    val shiftId: String? = null,
+    val currencyCode: String = "",
+    val exchangeRate: String = "1",
+    val originalAmount: String? = null
 )
 
 @Entity(
@@ -192,6 +201,64 @@ data class ShiftEntity(
     val txCount: Int = 0,
     val status: String = "OPEN",
     val notes: String = "",
+    val updatedAt: Long = 0L,
+    val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "checks",
+    indices = [
+        Index(value = ["updatedAt"]),
+        Index(value = ["deletedAt"]),
+        Index(value = ["status"]),
+        Index(value = ["dueDate"])
+    ]
+)
+data class CheckEntity(
+    @PrimaryKey val id: String,
+    val direction: String = "INCOMING",
+    val checkNumber: String = "",
+    val bankName: String = "",
+    val partyName: String = "",
+    val amount: String = "0",
+    val currencyCode: String = "",
+    val exchangeRate: String = "1",
+    val originalAmount: String? = null,
+    val issueDate: String = "",
+    val dueDate: String = "",
+    val status: String = "PENDING",
+    val txId: String? = null,
+    val paymentId: String? = null,
+    val notes: String = "",
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null,
+    val updatedAt: Long = 0L,
+    val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "stock_adjustments",
+    indices = [
+        Index(value = ["updatedAt"]),
+        Index(value = ["deletedAt"]),
+        Index(value = ["productId"]),
+        Index(value = ["reason"])
+    ]
+)
+data class StockAdjustmentEntity(
+    @PrimaryKey val id: String,
+    val date: String = "",
+    val productId: String = "",
+    val productName: String = "",
+    val reason: String = "جرد",
+    val quantityDelta: Int = 0,
+    val unitCost: String = "0",
+    val totalLossValue: String = "0",
+    val notes: String = "",
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null,
     val updatedAt: Long = 0L,
     val deletedAt: Long? = null
 )

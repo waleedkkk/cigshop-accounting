@@ -42,6 +42,8 @@ object BackupManager {
             val dels = db.deliveryDao().getActiveAll().map { it.toDomain() }
             val audits = db.auditLogDao().getActiveAll().map { it.toDomain() }
             val shifts = db.shiftDao().getActiveAll().map { it.toDomain() }
+            val chks = db.checkDao().getActiveAll().map { it.toDomain() }
+            val adjs = db.stockAdjustmentDao().getActiveAll().map { it.toDomain() }
 
             allData["transactions"] = backupGson.toJson(txs)
             allData["expenses"] = backupGson.toJson(exps)
@@ -52,6 +54,8 @@ object BackupManager {
             allData["deliveries"] = backupGson.toJson(dels)
             allData["audit_log"] = backupGson.toJson(audits)
             allData["shifts"] = backupGson.toJson(shifts)
+            allData["checks"] = backupGson.toJson(chks)
+            allData["stock_adjustments"] = backupGson.toJson(adjs)
         }
         return backupGson.toJson(allData)
     }
@@ -113,6 +117,8 @@ object BackupManager {
         val dels: List<DeliveryItem> = parseList("deliveries", object : TypeToken<List<DeliveryItem>>() {}.type)
         val audits: List<AuditEntry> = parseList("audit_log", object : TypeToken<List<AuditEntry>>() {}.type)
         val shifts: List<ShiftItem> = parseList("shifts", object : TypeToken<List<ShiftItem>>() {}.type)
+        val chks: List<CheckItem> = parseList("checks", object : TypeToken<List<CheckItem>>() {}.type)
+        val adjs: List<StockAdjustmentItem> = parseList("stock_adjustments", object : TypeToken<List<StockAdjustmentItem>>() {}.type)
 
         db.runInTransaction {
             db.transactionDao().deleteAll()
@@ -123,6 +129,8 @@ object BackupManager {
             db.deliveryDao().deleteAll()
             db.auditLogDao().deleteAll()
             db.shiftDao().deleteAll()
+            db.checkDao().deleteAll()
+            db.stockAdjustmentDao().deleteAll()
             db.syncOutboxDao().deleteAll()
             db.syncMetadataDao().deleteAll()
 
@@ -135,6 +143,8 @@ object BackupManager {
             if (dels.isNotEmpty()) db.deliveryDao().upsertAll(dels.map { it.toEntity() })
             if (audits.isNotEmpty()) db.auditLogDao().upsertAll(audits.map { it.toEntity() })
             if (shifts.isNotEmpty()) db.shiftDao().upsertAll(shifts.map { it.toEntity() })
+            if (chks.isNotEmpty()) db.checkDao().upsertAll(chks.map { it.toEntity() })
+            if (adjs.isNotEmpty()) db.stockAdjustmentDao().upsertAll(adjs.map { it.toEntity() })
 
             // Queue restored records for upload on next sync
             txs.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("transactions:${it.id}", "transactions", it.id, "UPSERT", it.updatedAt, now)) }
@@ -145,6 +155,8 @@ object BackupManager {
             dels.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("deliveries:${it.id}", "deliveries", it.id, "UPSERT", it.updatedAt, now)) }
             audits.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("audit_log:${it.id}", "audit_log", it.id, "UPSERT", it.updatedAt, now)) }
             shifts.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("shifts:${it.id}", "shifts", it.id, "UPSERT", it.updatedAt, now)) }
+            chks.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("checks:${it.id}", "checks", it.id, "UPSERT", it.updatedAt, now)) }
+            adjs.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("stock_adjustments:${it.id}", "stock_adjustments", it.id, "UPSERT", it.updatedAt, now)) }
 
             db.syncMetadataDao().upsert(SyncMetadataEntity("initial_push", lastPushedAt = now))
         }
@@ -160,6 +172,8 @@ object BackupManager {
         DeliveryStore.loadFromDisk()
         AuditLogStore.loadFromDisk()
         ShiftStore.loadFromDisk()
+        CheckStore.loadFromDisk()
+        StockAdjustmentStore.loadFromDisk()
     }
 
     fun clearAllData() {
@@ -178,6 +192,8 @@ object BackupManager {
         TransactionStore.transactions.clear()
         ExpenseStore.expenses.clear()
         ShiftStore.shifts.clear()
+        CheckStore.checks.clear()
+        StockAdjustmentStore.adjustments.clear()
         InventoryStore.products.clear()
         PartyStore.customers.clear()
         PartyStore.suppliers.clear()

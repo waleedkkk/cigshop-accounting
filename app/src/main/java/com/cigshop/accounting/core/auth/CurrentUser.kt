@@ -56,6 +56,8 @@ object CurrentUser {
         com.cigshop.accounting.core.data.TransactionStore.transactions.clear()
         com.cigshop.accounting.core.data.ExpenseStore.expenses.clear()
         com.cigshop.accounting.core.data.ShiftStore.shifts.clear()
+        com.cigshop.accounting.core.data.CheckStore.checks.clear()
+        com.cigshop.accounting.core.data.StockAdjustmentStore.adjustments.clear()
         com.cigshop.accounting.core.data.InventoryStore.products.clear()
         com.cigshop.accounting.core.data.PartyStore.customers.clear()
         com.cigshop.accounting.core.data.PartyStore.suppliers.clear()

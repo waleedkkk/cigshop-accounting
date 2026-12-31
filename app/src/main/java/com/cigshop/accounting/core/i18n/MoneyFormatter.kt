@@ -50,4 +50,20 @@ object MoneyFormatter {
         val formatted = buildFormatter(hasDecimals).format(amount)
         return "$currencySymbol $formatted"
     }
+
+    fun formatInCurrency(amount: BigDecimal, code: String): String =
+        CurrencyConverter.formatAmount(amount, code, SettingsStore.numberFormat)
+
+    fun formatWithOriginal(
+        baseAmount: BigDecimal,
+        entryCurrencyCode: String,
+        originalAmount: BigDecimal?
+    ): String {
+        val norm = CurrencyConverter.normalizeCode(entryCurrencyCode)
+        return if (norm.isNotBlank() && norm != currencyCode && originalAmount != null && originalAmount > BigDecimal.ZERO) {
+            "${format(baseAmount)} (${formatInCurrency(originalAmount, norm)})"
+        } else {
+            format(baseAmount)
+        }
+    }
 }

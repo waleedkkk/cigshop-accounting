@@ -148,6 +148,9 @@ fun SettingsScreen(
     var showCustomUnitsDialog by remember { mutableStateOf(false) }
     var showBarcodeExportDialog by remember { mutableStateOf(false) }
     var showAuditLogDialog by remember { mutableStateOf(false) }
+    var showPrinterPickerDialog by remember { mutableStateOf(false) }
+    var showExchangeRatesDialog by remember { mutableStateOf(false) }
+    var isPrintingTest by remember { mutableStateOf(false) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -578,6 +581,76 @@ fun SettingsScreen(
                 }
             }
 
+            // ── Bluetooth Thermal Printer ──
+            item {
+                SettingsSection(
+                    title = "الطابعة الحرارية (Bluetooth)",
+                    icon = "🖨️",
+                    iconColors = Pair(Color(0xFF42A5F5), Color(0xFF1565C0)),
+                    description = "طابعة الإيصالات 58mm / 80mm",
+                    settingsCount = 4
+                ) {
+                    EditableRow(
+                        label = "الطابعة المختارة",
+                        value = SettingsStore.printerName.ifBlank { "غير محددة" }
+                    ) { showPrinterPickerDialog = true }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("عرض الورق", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(58, 80).forEach { width ->
+                                FilterChip(
+                                    selected = SettingsStore.printerPaperWidthMm == width,
+                                    onClick = {
+                                        SettingsStore.printerPaperWidthMm = width
+                                        scope.launch {
+                                            prefsRepo.setPrinterPaperWidthMm(width)
+                                            SettingsStore.syncToCloud()
+                                            snackbarHostState.showSnackbar("تم تعيين عرض الورق: ${width}mm")
+                                        }
+                                    },
+                                    label = { Text("${width}mm") }
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    NotificationRow(
+                        label = "طباعة تلقائية بعد البيع (POS)",
+                        checked = SettingsStore.autoPrintReceipt,
+                        onCheckedChange = {
+                            SettingsStore.autoPrintReceipt = it
+                            scope.launch {
+                                prefsRepo.setAutoPrintReceipt(it)
+                                snackbarHostState.showSnackbar(if (it) "تم تفعيل الطباعة التلقائية" else "تم إيقاف الطباعة التلقائية")
+                            }
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    Button(
+                        onClick = {
+                            isPrintingTest = true
+                            scope.launch {
+                                val res = com.cigshop.accounting.core.printing.ThermalPrinterManager.printTestReceipt(context)
+                                isPrintingTest = false
+                                snackbarHostState.showSnackbar(
+                                    res.exceptionOrNull()?.message ?: "✅ تمت طباعة صفحة الاختبار"
+                                )
+                            }
+                        },
+                        enabled = !isPrintingTest && SettingsStore.printerMac.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Text(if (isPrintingTest) "⏳ جارٍ الطباعة..." else "🧪 طباعة صفحة اختبار")
+                    }
+                }
+            }
+
             // ── Theme ──
             item {
                 AppearanceSection(
@@ -662,10 +735,12 @@ fun SettingsScreen(
             // ── Language & Format (Admin + Manager only) ──
             if (CurrentUser.canEditData) {
             item {
-                SettingsSection(title = "اللغة والتنسيق", icon = "🌐", iconColors = Pair(Color(0xFF26A69A), Color(0xFF00695C)), description = "العملة، صيغة الأرقام", settingsCount = 3) {
+                SettingsSection(title = "اللغة والتنسيق", icon = "🌐", iconColors = Pair(Color(0xFF26A69A), Color(0xFF00695C)), description = "العملة، أسعار الصرف، صيغة الأرقام", settingsCount = 4) {
                     SettingsRow(label = "اللغة", value = "العربية ✓")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     EditableRow(label = "العملة", value = SettingsStore.currency) { showCurrencyDialog = true }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    EditableRow(label = "💱 أسعار الصرف (العملات)", value = "تعديل الأسعار") { showExchangeRatesDialog = true }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     EditableRow(label = "تنسيق الأرقام", value = SettingsStore.numberFormat) { showNumberFormatDialog = true }
                 }
@@ -924,7 +999,7 @@ fun SettingsScreen(
                 SettingsSection(title = "حول التطبيق", icon = "ℹ️", iconColors = Pair(Color(0xFF90A4AE), Color(0xFF546E7A)), description = "الإصدار، المطور", settingsCount = 3) {
                     SettingsRow(label = "الإصدار", value = "1.0.0")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    SettingsRow(label = "البناء", value = "P0 Phase 2")
+                    SettingsRow(label = "البناء", value = "Phase 2B")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     SettingsRow(label = "المطور", value = "Waleed Abu Aita")
                 }
@@ -1015,7 +1090,25 @@ fun SettingsScreen(
         showAuditLogDialog = showAuditLogDialog,
         onDismissAuditLog = { showAuditLogDialog = false },
         showBarcodeExportDialog = showBarcodeExportDialog,
-        onDismissBarcodeExport = { showBarcodeExportDialog = false }
+        onDismissBarcodeExport = { showBarcodeExportDialog = false },
+        showExchangeRatesDialog = showExchangeRatesDialog,
+        onDismissExchangeRates = { showExchangeRatesDialog = false }
     )
+
+    if (showPrinterPickerDialog) {
+        PrinterPickerDialog(
+            onDismiss = { showPrinterPickerDialog = false },
+            onSelected = { printer ->
+                SettingsStore.printerMac = printer.mac
+                SettingsStore.printerName = printer.name
+                showPrinterPickerDialog = false
+                scope.launch {
+                    prefsRepo.setPrinterMac(printer.mac)
+                    prefsRepo.setPrinterName(printer.name)
+                    snackbarHostState.showSnackbar("تم اختيار الطابعة: ${printer.name}")
+                }
+            }
+        )
+    }
 }
 
