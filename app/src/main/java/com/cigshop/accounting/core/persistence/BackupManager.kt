@@ -96,31 +96,20 @@ object BackupManager {
             object : TypeToken<Map<String, String>>() {}.type
         ) ?: return
 
+        fun <T> parseList(key: String, type: java.lang.reflect.Type): List<T> {
+            val raw = allData[key] ?: return emptyList()
+            return try { backupGson.fromJson<List<T>>(raw, type) ?: emptyList() } catch (_: Exception) { emptyList() }
+        }
+
         val now = System.currentTimeMillis()
-        val txs: List<TxItem> = allData["transactions"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<TxItem>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val exps: List<ExpItem> = allData["expenses"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<ExpItem>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val prods: List<ProductItem> = allData["inventory"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<ProductItem>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val custs: List<Party> = allData["customers"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<Party>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val supps: List<Party> = allData["suppliers"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<Party>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val pays: List<PaymentRecord> = allData["payments"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<PaymentRecord>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val dels: List<DeliveryItem> = allData["deliveries"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<DeliveryItem>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
-        val audits: List<AuditEntry> = allData["audit_log"]?.let {
-            try { backupGson.fromJson(it, object : TypeToken<List<AuditEntry>>() {}.type) } catch (_: Exception) { null }
-        }.orEmpty()
+        val txs: List<TxItem> = parseList("transactions", object : TypeToken<List<TxItem>>() {}.type)
+        val exps: List<ExpItem> = parseList("expenses", object : TypeToken<List<ExpItem>>() {}.type)
+        val prods: List<ProductItem> = parseList("inventory", object : TypeToken<List<ProductItem>>() {}.type)
+        val custs: List<Party> = parseList("customers", object : TypeToken<List<Party>>() {}.type)
+        val supps: List<Party> = parseList("suppliers", object : TypeToken<List<Party>>() {}.type)
+        val pays: List<PaymentRecord> = parseList("payments", object : TypeToken<List<PaymentRecord>>() {}.type)
+        val dels: List<DeliveryItem> = parseList("deliveries", object : TypeToken<List<DeliveryItem>>() {}.type)
+        val audits: List<AuditEntry> = parseList("audit_log", object : TypeToken<List<AuditEntry>>() {}.type)
 
         db.runInTransaction {
             db.transactionDao().deleteAll()
