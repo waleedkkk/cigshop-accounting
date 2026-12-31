@@ -1,10 +1,11 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
-  push:
-    branches: [fix/security-architecture-remediation]
+  workflow_dispatch:
 
 jobs:
   android:
@@ -27,7 +28,18 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests and build debug APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cigshop-accounting-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
 
   admin-dashboard:
     name: Admin Dashboard Build
