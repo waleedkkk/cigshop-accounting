@@ -43,3 +43,12 @@ build_output.txt
 # Python cache
 __pycache__/
 *.pyc
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Admin Dashboard build output & deps
+admin-dashboard/node_modules/
+admin-dashboard/dist/
