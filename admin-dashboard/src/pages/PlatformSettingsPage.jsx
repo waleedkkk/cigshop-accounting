@@ -6,7 +6,6 @@ export default function PlatformSettingsPage() {
   const [prices, setPrices] = useState(null)
   const [limits, setLimits] = useState(null)
   const [adminContact, setAdminContact] = useState({ phone: '', whatsapp: '' })
-  const [newPassword, setNewPassword] = useState('')
   const [msg, setMsg] = useState('')
 
   const [initialized, setInitialized] = useState(false)
@@ -38,13 +37,6 @@ export default function PlatformSettingsPage() {
     await updateSetting('admin_contact', adminContact)
     setInitialized(false)
     setMsg('✅ تم حفظ بيانات الاتصال')
-  }
-
-  const changePassword = async () => {
-    if (!newPassword.trim()) { setMsg('⚠️ أدخل كلمة المرور الجديدة'); return }
-    await updateSetting('admin_password', newPassword.trim())
-    setNewPassword('')
-    setMsg('✅ تم تغيير كلمة المرور')
   }
 
   if (loading || !prices || !limits) return <p>جاري التحميل...</p>
@@ -97,16 +89,6 @@ export default function PlatformSettingsPage() {
           </tbody>
         </table>
         <button onClick={saveLimits} style={{ background: 'var(--accent)', color: 'white', border: 'none', padding: '8px 24px', borderRadius: 8, cursor: 'pointer', fontFamily: 'Tajawal, sans-serif', fontWeight: 700 }}>حفظ الحدود</button>
-      </div>
-
-      <div className="card">
-        <SectionTitle>🔒 كلمة مرور اللوحة</SectionTitle>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)}
-            placeholder="كلمة المرور الجديدة..." style={{ maxWidth: 280 }} />
-          <button onClick={changePassword} style={{ background: 'var(--primary)', color: 'white', border: 'none', padding: '8px 20px', borderRadius: 8, cursor: 'pointer', fontFamily: 'Tajawal, sans-serif', fontWeight: 700 }}>تغيير</button>
-        </div>
-        <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 8 }}>🔒 كلمة المرور محفوظة في قاعدة البيانات</p>
       </div>
 
       {/* Admin Contact */}
