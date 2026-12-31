@@ -271,7 +271,7 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
         floatingActionButton = {
             val navBackStack by navController.currentBackStackEntryAsState()
             val currentRoute = navBackStack?.destination?.route ?: ""
-            val hideFabRoutes = setOf(Screen.Support.route, Screen.Login.route, Screen.Invoice.route, Screen.QuickPos.route, Screen.Shifts.route, Screen.Checks.route, Screen.Stocktake.route)
+            val hideFabRoutes = setOf(Screen.Support.route, Screen.Login.route, Screen.Invoice.route, Screen.QuickPos.route, Screen.Shifts.route, Screen.Checks.route, Screen.Stocktake.route, Screen.SmartAnalytics.route, Screen.InvoiceScanner.route)
             val fabActionIds = SettingsStore.fabActions.split(",").filter { it.isNotBlank() }.toSet()
             if (isAuthenticated && SettingsStore.fabEnabled && fabActionIds.isNotEmpty() && currentRoute !in hideFabRoutes && FeatureFlagManager.isEnabled("fab_actions")) {
                 data class FabAction(val id: String, val icon: String, val color: Color, val route: String)
@@ -644,7 +644,7 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
                 when {
                     FeatureFlagManager.isHidden("reports") -> { /* empty — hidden */ }
                     FeatureFlagManager.isDisabled("reports") -> DisabledFeatureOverlay("التقارير")
-                    else -> ReportsScreen()
+                    else -> ReportsScreen(onNavigate = { route -> navController.navigate(route) })
                 }
             }
             composable(Screen.Deliveries.route) {
@@ -697,6 +697,22 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
             composable(Screen.Stocktake.route) {
                 com.cigshop.accounting.feature.inventory.StocktakeScreen(
                     onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Screen.SmartAnalytics.route) {
+                com.cigshop.accounting.feature.reports.SmartAnalyticsScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigate = { route -> navController.navigate(route) }
+                )
+            }
+            composable(Screen.InvoiceScanner.route) {
+                com.cigshop.accounting.feature.transactions.InvoiceScannerScreen(
+                    onBack = { navController.popBackStack() },
+                    onSavedInvoice = { txId ->
+                        navController.navigate(invoiceRoute(txId)) {
+                            popUpTo(Screen.InvoiceScanner.route) { inclusive = true }
+                        }
+                    }
                 )
             }
         }

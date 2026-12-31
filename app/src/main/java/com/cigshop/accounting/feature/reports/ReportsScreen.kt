@@ -37,10 +37,11 @@ import com.cigshop.accounting.ui.charts.HorizontalBarChart
 import com.cigshop.accounting.ui.components.CustomDateHolder
 import com.cigshop.accounting.ui.components.DateFilter
 import com.cigshop.accounting.ui.components.DateFilterChips
+import com.cigshop.accounting.ui.navigation.Screen
 import java.math.BigDecimal
 
 @Composable
-fun ReportsScreen(modifier: Modifier = Modifier) {
+fun ReportsScreen(modifier: Modifier = Modifier, onNavigate: (String) -> Unit = {}) {
     val context = LocalContext.current
     var dateFilter by remember { mutableStateOf(DateFilter.ALL) }
     var showExportMenu by remember { mutableStateOf(false) }
@@ -112,6 +113,12 @@ fun ReportsScreen(modifier: Modifier = Modifier) {
             ) {
                 Text("التقارير", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onBackground)
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { onNavigate(Screen.SmartAnalytics.route) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("🧠 ذكي", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    }
                     Text("${transactions.size} معاملة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(4.dp))
                     Box {

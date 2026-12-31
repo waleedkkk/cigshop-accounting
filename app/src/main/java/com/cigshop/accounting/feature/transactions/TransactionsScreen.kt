@@ -117,6 +117,12 @@ fun TransactionsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("▼ ${MoneyFormatter.format(TransactionStore.todayPurchases())}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1565C0))
                     Spacer(Modifier.width(4.dp))
+                    TextButton(
+                        onClick = { onNavigate(Screen.InvoiceScanner.route) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("🤖 مسح", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                     IconButton(onClick = { onNavigate(Screen.Search.route) }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.Search, contentDescription = "بحث", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }

@@ -1022,7 +1022,7 @@ fun SettingsScreen(
                 SettingsSection(title = "حول التطبيق", icon = "ℹ️", iconColors = Pair(Color(0xFF90A4AE), Color(0xFF546E7A)), description = "الإصدار، المطور", settingsCount = 3) {
                     SettingsRow(label = "الإصدار", value = "1.0.0")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    SettingsRow(label = "البناء", value = "Phase 3")
+                    SettingsRow(label = "البناء", value = "Phase 4")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     SettingsRow(label = "المطور", value = "Waleed Abu Aita")
                 }
