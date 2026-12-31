@@ -9,51 +9,98 @@ import kotlinx.coroutines.withContext
 object UserAccountStore {
     private const val STORE_KEY = "user_accounts"
 
-    private fun generateSalt(): String {
-        val random = java.security.SecureRandom()
-        val salt = ByteArray(16)
-        random.nextBytes(salt)
-        return salt.joinToString("") { "%02x".format(it) }
+    private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
+    private const val PBKDF2_ITERATIONS = 120_000
+    private const val PBKDF2_KEY_LENGTH_BITS = 256
+    private const val SALT_BYTES = 16
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.isEmpty() || hex.length % 2 != 0) return null
+        val result = ByteArray(hex.length / 2)
+        for (i in result.indices) {
+            val hi = hex[i * 2].digitToIntOrNull(16) ?: return null
+            val lo = hex[i * 2 + 1].digitToIntOrNull(16) ?: return null
+            result[i] = ((hi shl 4) or lo).toByte()
+        }
+        return result
     }
 
-    private fun hashWithSalt(plain: String, saltHex: String): String {
+    private fun generateSaltBytes(): ByteArray {
+        val random = java.security.SecureRandom()
+        return ByteArray(SALT_BYTES).also { random.nextBytes(it) }
+    }
+
+    private fun pbkdf2(plain: String, salt: ByteArray, iterations: Int): ByteArray {
+        val spec = javax.crypto.spec.PBEKeySpec(
+            plain.toCharArray(),
+            salt,
+            iterations,
+            PBKDF2_KEY_LENGTH_BITS
+        )
+        return try {
+            val factory = javax.crypto.SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun hashWithSaltBytes(plain: String, saltHex: String): ByteArray {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         digest.update(saltHex.toByteArray(Charsets.UTF_8))
-        val hash = digest.digest(plain.toByteArray(Charsets.UTF_8))
-        return hash.joinToString("") { "%02x".format(it) }
+        return digest.digest(plain.toByteArray(Charsets.UTF_8))
     }
 
-    private fun hashSha256Raw(plain: String): String {
+    private fun hashSha256RawBytes(plain: String): ByteArray {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(plain.toByteArray(Charsets.UTF_8))
-        return hash.joinToString("") { "%02x".format(it) }
+        return digest.digest(plain.toByteArray(Charsets.UTF_8))
     }
 
     fun hashPassword(plain: String): String {
         if (plain.isBlank()) return ""
-        val salt = generateSalt()
-        val hash = hashWithSalt(plain, salt)
-        return "v2:$salt:$hash"
+        val salt = generateSaltBytes()
+        val hash = pbkdf2(plain, salt, PBKDF2_ITERATIONS)
+        return "v3:$PBKDF2_ITERATIONS:${salt.toHex()}:${hash.toHex()}"
     }
 
-    private fun isHashed(pw: String): Boolean = pw.startsWith("v2:") || pw.startsWith("sha256:")
+    private fun isHashed(pw: String): Boolean =
+        pw.startsWith("v3:") || pw.startsWith("v2:") || pw.startsWith("sha256:")
 
     fun verifyPassword(plain: String, stored: String): Boolean {
         if (stored.isBlank() && plain.isBlank()) return true
+        if (stored.isBlank() || plain.isBlank()) return false
+        if (stored.startsWith("v3:")) {
+            val parts = stored.split(":")
+            if (parts.size != 4) return false
+            val iterations = parts[1].toIntOrNull() ?: return false
+            if (iterations <= 0) return false
+            val saltBytes = hexToBytes(parts[2]) ?: return false
+            val expectedBytes = hexToBytes(parts[3]) ?: return false
+            if (expectedBytes.size != PBKDF2_KEY_LENGTH_BITS / 8) return false
+            return try {
+                val computedBytes = pbkdf2(plain, saltBytes, iterations)
+                java.security.MessageDigest.isEqual(computedBytes, expectedBytes)
+            } catch (_: Exception) {
+                false
+            }
+        }
         if (stored.startsWith("v2:")) {
             val parts = stored.split(":")
-            if (parts.size == 3) {
-                val salt = parts[1]
-                val expectedHash = parts[2]
-                return hashWithSalt(plain, salt) == expectedHash
-            }
-            return false
+            if (parts.size != 3) return false
+            val saltHex = parts[1]
+            val expectedBytes = hexToBytes(parts[2]) ?: return false
+            val computedBytes = hashWithSaltBytes(plain, saltHex)
+            return java.security.MessageDigest.isEqual(computedBytes, expectedBytes)
         }
         if (stored.startsWith("sha256:")) {
-            val legacy = "sha256:" + hashSha256Raw(plain)
-            return stored == legacy
+            val expectedHex = stored.removePrefix("sha256:")
+            val expectedBytes = hexToBytes(expectedHex) ?: return false
+            val computedBytes = hashSha256RawBytes(plain)
+            return java.security.MessageDigest.isEqual(computedBytes, expectedBytes)
         }
-        return stored == plain
+        return false
     }
 
     val users = mutableStateListOf<UserAccount>()
@@ -166,8 +213,8 @@ object UserAccountStore {
         val storedPw = user.password ?: ""
         if (!verifyPassword(password, storedPw)) return null
 
-        // Auto-upgrade plain text or unsalted legacy sha256 to salted v2 hash
-        if (!storedPw.startsWith("v2:") && password.isNotBlank()) {
+        // Auto-upgrade legacy v2 salted or unsalted sha256 hashes to PBKDF2 v3
+        if (!storedPw.startsWith("v3:") && password.isNotBlank()) {
             val idx = users.indexOfFirst { it.id == user.id }
             if (idx >= 0) {
                 val upgraded = users[idx].copy(password = hashPassword(password))
