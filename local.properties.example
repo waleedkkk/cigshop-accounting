@@ -1,0 +1,3 @@
+# local.properties.example
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_KEY=YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY
