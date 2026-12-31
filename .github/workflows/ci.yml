@@ -11,6 +11,8 @@ jobs:
   android:
     name: Android Unit Tests & Debug Build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,6 +42,22 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Debug APK Pre-release
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk cigshop-accounting-debug.apk
+          if gh release view v1.0.0-debug >/dev/null 2>&1; then
+            gh release upload v1.0.0-debug cigshop-accounting-debug.apk --clobber
+          else
+            gh release create v1.0.0-debug cigshop-accounting-debug.apk \
+              --prerelease \
+              --target "${{ github.sha }}" \
+              --title "CigShop Accounting v1.0.0-debug" \
+              --notes "Automated debug APK built from main via GitHub Actions (run ${{ github.run_id }}). Built in Offline-First mode unless SUPABASE_URL and SUPABASE_KEY repository secrets are configured."
+          fi
 
   admin-dashboard:
     name: Admin Dashboard Build
