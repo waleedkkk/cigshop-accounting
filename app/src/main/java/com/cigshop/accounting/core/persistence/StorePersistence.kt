@@ -63,11 +63,23 @@ object StorePersistence {
         return dir
     }
 
+    @PublishedApi
+    internal fun decodeStoredPayload(raw: String): String {
+        val cipherBytes = LocalCrypto.decodeEnvelope(raw)
+        return if (cipherBytes != null) {
+            LocalCrypto.decryptWithKeystore(cipherBytes)
+        } else {
+            raw
+        }
+    }
+
     fun <T> save(key: String, data: T) {
         try {
             val file = File(dataDir(), "$key.json")
             val tmpFile = File(dataDir(), "$key.json.tmp")
-            tmpFile.writeText(gson.toJson(data))
+            val plainJson = gson.toJson(data)
+            val encrypted = LocalCrypto.encryptWithKeystore(plainJson)
+            tmpFile.writeText(LocalCrypto.encodeEnvelope(encrypted))
             if (!tmpFile.renameTo(file)) {
                 // renameTo fails on some systems if target exists; fallback to copy+delete
                 file.delete()
@@ -88,7 +100,8 @@ object StorePersistence {
                 Log.d("StorePersistence", "load($key): file not found")
                 return null
             }
-            val json = file.readText()
+            val raw = file.readText()
+            val json = decodeStoredPayload(raw)
             val result = gson.fromJson<T>(json, object : TypeToken<T>() {}.type)
             Log.d("StorePersistence", "load($key): success (${json.length} chars)")
             result
@@ -102,7 +115,7 @@ object StorePersistence {
         val allData = mutableMapOf<String, String>()
         val dir = dataDir()
         dir.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
-            allData[file.nameWithoutExtension] = file.readText()
+            allData[file.nameWithoutExtension] = decodeStoredPayload(file.readText())
         }
         return gson.toJson(allData)
     }
@@ -118,7 +131,12 @@ object StorePersistence {
                 allData.forEach { (key, value) ->
                     val file = File(dataDir(), "$key.json")
                     val tmpFile = File(dataDir(), "$key.json.import_tmp")
-                    tmpFile.writeText(value)
+                    val payloadToWrite = if (value.startsWith(LocalCrypto.ENVELOPE_PREFIX)) {
+                        value
+                    } else {
+                        LocalCrypto.encodeEnvelope(LocalCrypto.encryptWithKeystore(value))
+                    }
+                    tmpFile.writeText(payloadToWrite)
                     tempFiles.add(tmpFile to file)
                 }
             } catch (e: Exception) {

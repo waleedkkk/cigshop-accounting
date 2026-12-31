@@ -1,8 +1,36 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun readConfigProperty(key: String): String {
+    val fromLocal = localProperties.getProperty(key)?.trim().orEmpty()
+    if (fromLocal.isNotEmpty()) return fromLocal
+    val fromEnv = System.getenv(key)?.trim().orEmpty()
+    if (fromEnv.isNotEmpty()) return fromEnv
+    logger.warn("Missing config property '$key' in local.properties and environment; defaulting to empty string (offline-first mode).")
+    return ""
+}
+
+fun escapeBuildConfigString(value: String): String =
+    value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+
+val supabaseUrl = readConfigProperty("SUPABASE_URL")
+val supabaseKey = readConfigProperty("SUPABASE_KEY")
 
 android {
     namespace = "com.cigshop.accounting"
@@ -19,8 +47,8 @@ android {
         buildConfigField("String", "DEFAULT_LAYOUT_DIRECTION", "\"RTL\"")
         buildConfigField("String", "DEFAULT_CURRENCY_CODE", "\"ILS\"")
         buildConfigField("String", "DEFAULT_CURRENCY_SYMBOL", "\"₪\"")
-        buildConfigField("String", "SUPABASE_URL", "\"https://fazkschktvqzvcvgtmrw.supabase.co\"")
-        buildConfigField("String", "SUPABASE_KEY", "\"sb_publishable_GoK1CH8wMRl0euD5edPfyw_30a2a6gq\"")
+        buildConfigField("String", "SUPABASE_URL", "\"${escapeBuildConfigString(supabaseUrl)}\"")
+        buildConfigField("String", "SUPABASE_KEY", "\"${escapeBuildConfigString(supabaseKey)}\"")
     }
 
     buildFeatures {
