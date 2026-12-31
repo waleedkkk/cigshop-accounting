@@ -187,6 +187,10 @@ class UserPreferencesRepository(
         context.dataStore.edit { it[OUT_OF_STOCK_ALERTS_KEY] = enabled }
     }
 
+    suspend fun setRequireOpenShift(enabled: Boolean) {
+        context.dataStore.edit { it[REQUIRE_OPEN_SHIFT_KEY] = enabled }
+    }
+
     // ── Low Stock Threshold ──
     val lowStockThreshold: Flow<Int> = context.dataStore.data.map { it[LOW_STOCK_THRESHOLD_KEY] ?: 10 }
 
@@ -309,7 +313,8 @@ class UserPreferencesRepository(
             autoLookupBarcode = prefs[AUTO_LOOKUP_BARCODE_KEY] ?: false,
             ignoreDuplicateBarcode = prefs[IGNORE_DUPLICATE_BARCODE_KEY] ?: true,
             cameraAutoFocus = prefs[CAMERA_AUTO_FOCUS_KEY] ?: true,
-            outOfStockAlerts = prefs[OUT_OF_STOCK_ALERTS_KEY] ?: true
+            outOfStockAlerts = prefs[OUT_OF_STOCK_ALERTS_KEY] ?: true,
+            requireOpenShift = prefs[REQUIRE_OPEN_SHIFT_KEY] ?: false
         )
     }
 
@@ -355,6 +360,7 @@ class UserPreferencesRepository(
         val CAMERA_AUTO_FOCUS_KEY = booleanPreferencesKey("camera_auto_focus")
         val LAST_SUPPORT_MSG_ID_KEY = stringPreferencesKey("last_support_msg_id")
         val OUT_OF_STOCK_ALERTS_KEY = booleanPreferencesKey("out_of_stock_alerts")
+        val REQUIRE_OPEN_SHIFT_KEY = booleanPreferencesKey("require_open_shift")
     }
 }
 
@@ -390,5 +396,6 @@ data class SettingsSnapshot(
     val autoLookupBarcode: Boolean = false,
     val ignoreDuplicateBarcode: Boolean = true,
     val cameraAutoFocus: Boolean = true,
-    val outOfStockAlerts: Boolean = true
+    val outOfStockAlerts: Boolean = true,
+    val requireOpenShift: Boolean = false
 )

@@ -30,11 +30,17 @@ data class TxLineItem(
     val lineTotal: BigDecimal,
     val freeQty: Int = 0,
     val offerSaving: BigDecimal = BigDecimal.ZERO,
-    val costAtSale: BigDecimal = BigDecimal.ZERO
+    val costAtSale: BigDecimal = BigDecimal.ZERO,
+    val soldUnit: String = "",
+    val soldQty: Int = 0,
+    val unitMultiplier: Int = 1
 ) {
     // Gson can set non-null fields to null via reflection
     @Suppress("USELESS_ELVIS")
     val safeCostAtSale: BigDecimal get() = costAtSale ?: BigDecimal.ZERO
+    @Suppress("USELESS_ELVIS")
+    val safeSoldUnit: String get() = soldUnit ?: ""
+    val safeUnitMultiplier: Int get() = if (unitMultiplier > 0) unitMultiplier else 1
 }
 
 data class TxPaymentEntry(
@@ -63,12 +69,19 @@ data class TxItem(
     val discountType: String = "",
     val discountValue: BigDecimal = BigDecimal.ZERO,
     val taxPercent: BigDecimal = BigDecimal.ZERO,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null
 ) {
     val safeLineItems: List<TxLineItem> get() = lineItems ?: emptyList()
     val safePaymentMethod: String get() = paymentMethod ?: ""
     val safeDueDate: String get() = dueDate ?: ""
     val safePaymentHistory: List<TxPaymentEntry> get() = paymentHistory ?: emptyList()
+    @Suppress("USELESS_ELVIS")
+    val safeCreatedByUid: String get() = createdByUid ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCreatedByName: String get() = createdByName ?: ""
 }
 
 object TransactionStore {
@@ -222,7 +235,10 @@ object TransactionStore {
             updatedAt = System.currentTimeMillis(),
             discountType = discountType,
             discountValue = discountValue,
-            taxPercent = taxPercent
+            taxPercent = taxPercent,
+            createdByUid = CurrentUser.actorUid,
+            createdByName = CurrentUser.actorName,
+            shiftId = ShiftStore.activeShiftId
         )
         transactions.add(0, tx)
         enrichedItems.forEach { li ->
@@ -236,7 +252,7 @@ object TransactionStore {
             }
             InventoryStore.adjustStock(li.productId, delta)
             if (type == "شراء") {
-                InventoryStore.updateCostPrice(li.productId, li.unitPrice, li.quantity)
+                InventoryStore.updateCostPrice(li.productId, UnitConversionHelper.purchaseBaseCostPerUnit(li), li.quantity)
             }
         }
         persistSingle(tx)
@@ -276,7 +292,7 @@ object TransactionStore {
                 }
                 InventoryStore.adjustStock(li.productId, delta)
                 if (type == "شراء") {
-                    InventoryStore.updateCostPrice(li.productId, li.unitPrice, li.quantity)
+                    InventoryStore.updateCostPrice(li.productId, UnitConversionHelper.purchaseBaseCostPerUnit(li), li.quantity)
                 }
             }
 

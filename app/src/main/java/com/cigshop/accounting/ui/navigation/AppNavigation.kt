@@ -271,11 +271,12 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
         floatingActionButton = {
             val navBackStack by navController.currentBackStackEntryAsState()
             val currentRoute = navBackStack?.destination?.route ?: ""
-            val hideFabRoutes = setOf(Screen.Support.route, Screen.Login.route, Screen.Invoice.route)
+            val hideFabRoutes = setOf(Screen.Support.route, Screen.Login.route, Screen.Invoice.route, Screen.QuickPos.route, Screen.Shifts.route)
             val fabActionIds = SettingsStore.fabActions.split(",").filter { it.isNotBlank() }.toSet()
             if (isAuthenticated && SettingsStore.fabEnabled && fabActionIds.isNotEmpty() && currentRoute !in hideFabRoutes && FeatureFlagManager.isEnabled("fab_actions")) {
                 data class FabAction(val id: String, val icon: String, val color: Color, val route: String)
                 val allFabActions = listOf(
+                    FabAction("pos", "⚡", Color(0xFFE65100), Screen.QuickPos.route),
                     FabAction("sale", "💵", Color(0xFF2E7D32), "transactions?autoOpen=true&type=بيع"),
                     FabAction("purchase", "🛒", Color(0xFF1565C0), "transactions?autoOpen=true&type=شراء"),
                     FabAction("expense", "🧾", Color(0xFFC62828), "expenses?autoOpen=true"),
@@ -673,6 +674,18 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
             }
             composable(Screen.AuditLog.route) {
                 AuditLogScreen(onBack = { navController.popBackStack() })
+            }
+            composable(Screen.QuickPos.route) {
+                com.cigshop.accounting.feature.pos.QuickPosScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigateToInvoice = { txId -> navController.navigate(invoiceRoute(txId)) },
+                    onNavigate = { route -> navController.navigate(route) { launchSingleTop = true } }
+                )
+            }
+            composable(Screen.Shifts.route) {
+                com.cigshop.accounting.feature.shifts.ShiftsScreen(
+                    onBack = { navController.popBackStack() }
+                )
             }
         }
         // Scrim overlay to dismiss FAB when tapping outside

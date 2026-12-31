@@ -9,6 +9,13 @@ import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+data class EmployeeSalesSummary(
+    val name: String,
+    val txCount: Int,
+    val totalSales: BigDecimal,
+    val collected: BigDecimal
+)
+
 data class ReportsSnapshot(
     val grossSales: BigDecimal,
     val customerReturnsTotal: BigDecimal,
@@ -29,6 +36,7 @@ data class ReportsSnapshot(
     val expensesByCategory: List<Map.Entry<String, BigDecimal>>,
     val salesByParty: List<Map.Entry<String, BigDecimal>>,
     val purchasesByParty: List<Map.Entry<String, BigDecimal>>,
+    val salesByEmployee: List<EmployeeSalesSummary>,
     val debtAging: List<Pair<String, BigDecimal>>,
     val topProducts: List<ProductItem>,
     val totalInventoryValue: BigDecimal,
@@ -113,6 +121,18 @@ object ReportsCalculator {
             .mapValues { (_, v) -> v.fold(BigDecimal.ZERO) { a, t -> a + t.total } }
             .entries.sortedByDescending { it.value }
 
+        val salesByEmployee = salesTx
+            .groupBy { it.safeCreatedByName.ifBlank { "غير محدد" } }
+            .map { (name, txs) ->
+                EmployeeSalesSummary(
+                    name = name,
+                    txCount = txs.size,
+                    totalSales = txs.fold(BigDecimal.ZERO) { acc, t -> acc + t.total },
+                    collected = txs.fold(BigDecimal.ZERO) { acc, t -> acc + t.paid }
+                )
+            }
+            .sortedByDescending { it.totalSales }
+
         val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val debts = transactions.filter { it.due > BigDecimal.ZERO }
         fun ageDays(tx: TxItem): Long? = try {
@@ -166,6 +186,7 @@ object ReportsCalculator {
             expensesByCategory = expensesByCategory,
             salesByParty = salesByParty,
             purchasesByParty = purchasesByParty,
+            salesByEmployee = salesByEmployee,
             debtAging = debtAging,
             topProducts = topProducts,
             totalInventoryValue = totalInventoryValue,

@@ -8,6 +8,7 @@ import com.cigshop.accounting.core.data.Party
 import com.cigshop.accounting.core.data.PartyKind
 import com.cigshop.accounting.core.data.PaymentRecord
 import com.cigshop.accounting.core.data.ProductItem
+import com.cigshop.accounting.core.data.ShiftItem
 import com.cigshop.accounting.core.data.TxItem
 import com.cigshop.accounting.core.data.TxLineItem
 import com.cigshop.accounting.core.data.TxPaymentEntry
@@ -66,7 +67,10 @@ object EntityMappers {
         discountType = discountType,
         discountValue = discountValue.toPlainString(),
         taxPercent = taxPercent.toPlainString(),
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        createdByUid = safeCreatedByUid,
+        createdByName = safeCreatedByName,
+        shiftId = shiftId
     )
 
     fun TransactionEntity.toDomain(): TxItem = TxItem(
@@ -90,7 +94,10 @@ object EntityMappers {
         discountType = discountType,
         discountValue = discountValue.toBigDecimalSafe(),
         taxPercent = taxPercent.toBigDecimalSafe(),
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        createdByUid = createdByUid,
+        createdByName = createdByName,
+        shiftId = shiftId
     )
 
     // ── Expenses ──
@@ -111,7 +118,10 @@ object EntityMappers {
         lastGenerated = safeLastGenerated,
         isVariableAmount = isVariableAmount,
         updatedAt = updatedAt,
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        createdByUid = safeCreatedByUid,
+        createdByName = safeCreatedByName,
+        shiftId = shiftId
     )
 
     fun ExpenseEntity.toDomain(): ExpItem = ExpItem(
@@ -131,7 +141,10 @@ object EntityMappers {
         lastGenerated = lastGenerated,
         isVariableAmount = isVariableAmount,
         updatedAt = updatedAt,
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        createdByUid = createdByUid,
+        createdByName = createdByName,
+        shiftId = shiftId
     )
 
     // ── Products ──
@@ -154,7 +167,11 @@ object EntityMappers {
         imagePath = imagePath,
         imageUrl = imageUrl,
         extraBarcodesJson = gson.toJson(extraBarcodes),
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        packUnitName = safePackUnitName,
+        packSize = safePackSize,
+        packPrice = safePackPrice.toPlainString(),
+        packBarcode = safePackBarcode
     )
 
     fun ProductEntity.toDomain(): ProductItem = ProductItem(
@@ -176,7 +193,11 @@ object EntityMappers {
         imagePath = imagePath,
         imageUrl = imageUrl,
         extraBarcodes = fromJsonOrDefault<List<String>>(extraBarcodesJson, emptyList()),
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        packUnitName = packUnitName,
+        packSize = if (packSize > 0) packSize else 1,
+        packPrice = packPrice.toBigDecimalSafe(),
+        packBarcode = packBarcode
     )
 
     // ── Parties ──
@@ -212,7 +233,10 @@ object EntityMappers {
         notes = notes,
         txId = txId,
         updatedAt = updatedAt,
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        createdByUid = safeCreatedByUid,
+        createdByName = safeCreatedByName,
+        shiftId = shiftId
     )
 
     fun PaymentEntity.toDomain(): PaymentRecord = PaymentRecord(
@@ -224,7 +248,10 @@ object EntityMappers {
         notes = notes,
         txId = txId,
         updatedAt = updatedAt,
-        deletedAt = deletedAt
+        deletedAt = deletedAt,
+        createdByUid = createdByUid,
+        createdByName = createdByName,
+        shiftId = shiftId
     )
 
     // ── Deliveries ──
@@ -283,6 +310,55 @@ object EntityMappers {
         action = action,
         target = target,
         details = details,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt
+    )
+
+    // ── Shifts ──
+    fun ShiftItem.toEntity(): ShiftEntity = ShiftEntity(
+        id = id,
+        cashierUid = cashierUid,
+        cashierName = cashierName,
+        openedAt = openedAt,
+        closedAt = closedAt,
+        openingCash = openingCash.toPlainString(),
+        expectedCash = expectedCash.toPlainString(),
+        closingCash = closingCash?.toPlainString(),
+        cashDifference = cashDifference?.toPlainString(),
+        totalSales = totalSales.toPlainString(),
+        cashSales = cashSales.toPlainString(),
+        nonCashSales = nonCashSales.toPlainString(),
+        creditSales = creditSales.toPlainString(),
+        totalReturns = totalReturns.toPlainString(),
+        totalExpenses = totalExpenses.toPlainString(),
+        totalCollections = totalCollections.toPlainString(),
+        txCount = txCount,
+        status = status,
+        notes = notes,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt
+    )
+
+    fun ShiftEntity.toDomain(): ShiftItem = ShiftItem(
+        id = id,
+        cashierUid = cashierUid,
+        cashierName = cashierName,
+        openedAt = openedAt,
+        closedAt = closedAt,
+        openingCash = openingCash.toBigDecimalSafe(),
+        expectedCash = expectedCash.toBigDecimalSafe(),
+        closingCash = closingCash?.toBigDecimalSafe(),
+        cashDifference = cashDifference?.toBigDecimalSafe(),
+        totalSales = totalSales.toBigDecimalSafe(),
+        cashSales = cashSales.toBigDecimalSafe(),
+        nonCashSales = nonCashSales.toBigDecimalSafe(),
+        creditSales = creditSales.toBigDecimalSafe(),
+        totalReturns = totalReturns.toBigDecimalSafe(),
+        totalExpenses = totalExpenses.toBigDecimalSafe(),
+        totalCollections = totalCollections.toBigDecimalSafe(),
+        txCount = txCount,
+        status = status,
+        notes = notes,
         updatedAt = updatedAt,
         deletedAt = deletedAt
     )

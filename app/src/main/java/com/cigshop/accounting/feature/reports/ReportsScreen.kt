@@ -51,6 +51,7 @@ fun ReportsScreen(modifier: Modifier = Modifier) {
     var expandedReceivables by remember { mutableStateOf(true) }
     var expandedExpensesCat by remember { mutableStateOf(false) }
     var expandedCustomers by remember { mutableStateOf(false) }
+    var expandedEmployees by remember { mutableStateOf(true) }
     var expandedSuppliers by remember { mutableStateOf(false) }
     var expandedDebtAging by remember { mutableStateOf(false) }
     var expandedInventory by remember { mutableStateOf(true) }
@@ -266,6 +267,24 @@ fun ReportsScreen(modifier: Modifier = Modifier) {
                         snapshot.salesByParty.take(5).forEach { (party, total) -> ReportRow(party, MoneyFormatter.format(total)) }
                     } else {
                         Text("لا توجد مبيعات", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+
+        item { CollapsibleSectionHeader("🧑‍💼  مبيعات الموظفين (${snapshot.salesByEmployee.size})", expandedEmployees) { expandedEmployees = !expandedEmployees } }
+        item {
+            AnimatedVisibility(visible = expandedEmployees, enter = expandVertically(), exit = shrinkVertically()) {
+                ReportCard {
+                    if (snapshot.salesByEmployee.isNotEmpty()) {
+                        snapshot.salesByEmployee.forEach { emp ->
+                            ReportRow(
+                                "${emp.name} (${emp.txCount} فاتورة)",
+                                "${MoneyFormatter.format(emp.totalSales)} | محصّل: ${MoneyFormatter.format(emp.collected)}"
+                            )
+                        }
+                    } else {
+                        Text("لا توجد مبيعات موظفين", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                     }
                 }
             }

@@ -37,12 +37,19 @@ data class ExpItem(
     val lastGenerated: String? = "",
     val isVariableAmount: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null
 ) {
     val safeDueDate: String get() = dueDate ?: ""
     val safePaymentMethod: String get() = paymentMethod ?: ""
     val safeRecurringFrequency: String get() = recurringFrequency ?: ""
     val safeLastGenerated: String get() = lastGenerated ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCreatedByUid: String get() = createdByUid ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCreatedByName: String get() = createdByName ?: ""
 }
 
 object ExpenseStore {
@@ -171,7 +178,10 @@ object ExpenseStore {
             isRecurring = isRecurring,
             recurringFrequency = recurringFrequency,
             isVariableAmount = isVariableAmount,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            createdByUid = CurrentUser.actorUid,
+            createdByName = CurrentUser.actorName,
+            shiftId = ShiftStore.activeShiftId
         )
         expenses.add(0, exp)
         persistSingle(exp)
@@ -254,7 +264,10 @@ object ExpenseStore {
             paymentMethod = "",
             isRecurring = false,
             recurringFrequency = "",
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            createdByUid = CurrentUser.actorUid,
+            createdByName = CurrentUser.actorName,
+            shiftId = ShiftStore.activeShiftId
         )
         expenses.add(0, exp)
         persistSingle(exp)

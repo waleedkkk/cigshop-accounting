@@ -69,9 +69,12 @@ internal fun TransactionRow(
                     Spacer(modifier = Modifier.weight(1f))
                     Text(MoneyFormatter.format(tx.total), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
                 }
-                // Row 2: Date + Info tags
+                // Row 2: Date + Employee + Info tags
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(tx.date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                    if (tx.safeCreatedByName.isNotBlank()) {
+                        Text("👤 ${tx.safeCreatedByName}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.primary)
+                    }
                     val partyBalance = remember(tx.party, TransactionStore.transactions.size) { TransactionStore.partyBalance(tx.party) }
                     if (partyBalance > BigDecimal.ZERO && partyBalance.compareTo(tx.due) != 0) {
                         Text("إجمالي الدين: ${MoneyFormatter.format(partyBalance)}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = Color(0xFFD32F2F))

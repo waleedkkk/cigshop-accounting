@@ -16,6 +16,8 @@ sealed class Screen(val route: String, val label: String) {
     data object DeliveryForm : Screen("delivery_form", "نموذج التوصيل")
     data object Support : Screen("support", "الدعم الفني")
     data object AuditLog : Screen("audit_log", "سجل النشاطات")
+    data object QuickPos : Screen("quick_pos", "البيع السريع")
+    data object Shifts : Screen("shifts", "الورديات")
 }
 
 fun transactionsRoute(autoOpen: Boolean = false, type: String = "", productId: String = "") =

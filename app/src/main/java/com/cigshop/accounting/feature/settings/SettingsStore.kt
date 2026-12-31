@@ -52,6 +52,7 @@ object SettingsStore {
     var ignoreDuplicateBarcode by mutableStateOf(true)  // ON by default
     var cameraAutoFocus by mutableStateOf(true)         // ON by default
     var outOfStockAlerts by mutableStateOf(true)
+    var requireOpenShift by mutableStateOf(false)        // OFF (optional) by default
 
     private val defaultProductUnits = listOf("قطعة", "جرام", "كيلو", "لتر", "علبة", "كرتون")
     val productUnits: List<String> get() = customProductUnits.ifEmpty { defaultProductUnits }
@@ -98,6 +99,7 @@ object SettingsStore {
         ignoreDuplicateBarcode = true
         cameraAutoFocus = true
         outOfStockAlerts = true
+        requireOpenShift = false
     }
 
     /** Build a map of all syncable settings */
@@ -138,7 +140,8 @@ object SettingsStore {
         "autoLookupBarcode" to autoLookupBarcode,
         "ignoreDuplicateBarcode" to ignoreDuplicateBarcode,
         "cameraAutoFocus" to cameraAutoFocus,
-        "outOfStockAlerts" to outOfStockAlerts
+        "outOfStockAlerts" to outOfStockAlerts,
+        "requireOpenShift" to requireOpenShift
     )
 
     /** Apply settings from a synced map */
@@ -197,6 +200,7 @@ object SettingsStore {
         (map["ignoreDuplicateBarcode"] as? Boolean)?.let { ignoreDuplicateBarcode = it }
         (map["cameraAutoFocus"] as? Boolean)?.let { cameraAutoFocus = it }
         (map["outOfStockAlerts"] as? Boolean)?.let { outOfStockAlerts = it }
+        (map["requireOpenShift"] as? Boolean)?.let { requireOpenShift = it }
     }
 
     /** Push current settings to cloud */
@@ -251,5 +255,6 @@ object SettingsStore {
         ignoreDuplicateBarcode = snapshot.ignoreDuplicateBarcode
         cameraAutoFocus = snapshot.cameraAutoFocus
         outOfStockAlerts = snapshot.outOfStockAlerts
+        requireOpenShift = snapshot.requireOpenShift
     }
 }

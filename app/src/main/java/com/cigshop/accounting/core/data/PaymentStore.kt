@@ -22,8 +22,16 @@ data class PaymentRecord(
     val notes: String,
     val txId: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
-    val deletedAt: Long? = null
-)
+    val deletedAt: Long? = null,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null
+) {
+    @Suppress("USELESS_ELVIS")
+    val safeCreatedByUid: String get() = createdByUid ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safeCreatedByName: String get() = createdByName ?: ""
+}
 
 object PaymentStore {
     private const val STORE_KEY = "payments"
@@ -123,7 +131,10 @@ object PaymentStore {
             method = method,
             notes = notes,
             txId = txId,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = System.currentTimeMillis(),
+            createdByUid = com.cigshop.accounting.core.auth.CurrentUser.actorUid,
+            createdByName = com.cigshop.accounting.core.auth.CurrentUser.actorName,
+            shiftId = ShiftStore.activeShiftId
         )
         payments.add(0, p)
         persistSingle(p)

@@ -11,6 +11,12 @@ object CurrentUser {
 
     val role: String get() = user?.role ?: "مشاهد"
     val ownerPhone: String get() = user?.ownerPhone ?: ""
+    val actorUid: String
+        get() = AuthSessionManager.currentSession?.authUid?.takeIf { it.isNotBlank() }
+            ?: user?.id.orEmpty()
+    val actorName: String
+        get() = user?.name?.takeIf { it.isNotBlank() }
+            ?: com.cigshop.accounting.feature.settings.SettingsStore.userName
 
     private val resolvedRole: Role get() = Role.fromString(role)
 
@@ -49,6 +55,7 @@ object CurrentUser {
         com.cigshop.accounting.core.subscription.SubscriptionManager.reset()
         com.cigshop.accounting.core.data.TransactionStore.transactions.clear()
         com.cigshop.accounting.core.data.ExpenseStore.expenses.clear()
+        com.cigshop.accounting.core.data.ShiftStore.shifts.clear()
         com.cigshop.accounting.core.data.InventoryStore.products.clear()
         com.cigshop.accounting.core.data.PartyStore.customers.clear()
         com.cigshop.accounting.core.data.PartyStore.suppliers.clear()

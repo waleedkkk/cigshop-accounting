@@ -104,6 +104,8 @@ object CloudSyncManager {
         if (dels.isNotEmpty()) anyOk = SupabaseSyncService.pushAllDeliveries(dels, op) && anyOk
         val audits = db.auditLogDao().getAllIncludingDeleted().map { it.toDomain() }
         if (audits.isNotEmpty()) anyOk = SupabaseSyncService.pushAllAuditEntries(audits, op) && anyOk
+        val shifts = db.shiftDao().getAllIncludingDeleted().map { it.toDomain() }
+        if (shifts.isNotEmpty()) anyOk = SupabaseSyncService.pushAllShifts(shifts, op) && anyOk
         return anyOk
     }
 
@@ -155,6 +157,12 @@ object CloudSyncManager {
             if (ok) entries.forEach { db.syncOutboxDao().deleteIfNotNewer(it.compositeKey, it.updatedAt) }
             else allOk = false
         }
+        byTable[ShiftStore.TABLE_NAME]?.let { entries ->
+            val items = entries.mapNotNull { db.shiftDao().getById(it.recordId)?.toDomain() }
+            val ok = if (items.isNotEmpty()) SupabaseSyncService.pushAllShifts(items, op) else true
+            if (ok) entries.forEach { db.syncOutboxDao().deleteIfNotNewer(it.compositeKey, it.updatedAt) }
+            else allOk = false
+        }
         return allOk
     }
 
@@ -167,6 +175,7 @@ object CloudSyncManager {
         ok = SupabaseSyncService.pushAllPayments(PaymentStore.payments.toList(), op) || ok
         ok = SupabaseSyncService.pushAllDeliveries(DeliveryStore.deliveries.toList(), op) || ok
         ok = SupabaseSyncService.pushAllAuditEntries(AuditLogStore.entries.toList(), op) || ok
+        ok = SupabaseSyncService.pushAllShifts(ShiftStore.shifts.toList(), op) || ok
         return ok
     }
 
@@ -290,6 +299,18 @@ object CloudSyncManager {
         } catch (e: Exception) { Log.e("CloudSync", "pullFromTables: audit_log failed", e) }
 
         try {
+            val since = cursorFor(ShiftStore.TABLE_NAME, db?.shiftDao()?.countAll() ?: ShiftStore.shifts.size)
+            val remoteShifts = retryOperation { SupabaseSyncService.fetchAllShifts(op, since) }
+            if (remoteShifts != null) {
+                if (remoteShifts.isNotEmpty()) {
+                    withContext(Dispatchers.Main) { ShiftStore.mergeRemoteDelta(remoteShifts, isFullPull = since == 0L) }
+                    advanceCursor(ShiftStore.TABLE_NAME, since, remoteShifts.maxOf { it.updatedAt })
+                }
+                anySuccess = true
+            }
+        } catch (e: Exception) { Log.e("CloudSync", "pullFromTables: shifts failed", e) }
+
+        try {
             val remoteUsers = retryOperation { SupabaseSyncService.fetchAllUsersBlocking(op) }
             if (!remoteUsers.isNullOrEmpty()) {
                 withContext(Dispatchers.Main) {
@@ -321,6 +342,7 @@ object CloudSyncManager {
                 PaymentStore.loadFromDisk()
                 DeliveryStore.loadFromDisk()
                 AuditLogStore.loadFromDisk()
+                ShiftStore.loadFromDisk()
             }
         }
         restored

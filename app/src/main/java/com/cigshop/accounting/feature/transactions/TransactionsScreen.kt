@@ -76,7 +76,9 @@ fun TransactionsScreen(
     var initialType by remember { mutableStateOf(defaultType) }
     var initialProductId by remember { mutableStateOf(preselectedProductId) }
     var filterType by remember { mutableStateOf("الكل") }
+    var filterEmployee by remember { mutableStateOf("الكل") }
     var dateFilter by remember { mutableStateOf(DateFilter.ALL) }
+    var showOpenShiftDialog by remember { mutableStateOf(false) }
     var deletingTx by remember { mutableStateOf<TxItem?>(null) }
     var editingTx by remember { mutableStateOf<TxItem?>(null) }
     var paymentHistoryTx by remember { mutableStateOf<TxItem?>(null) }
@@ -87,16 +89,20 @@ fun TransactionsScreen(
     var displayCount by remember { mutableIntStateOf(50) }
 
     val txSize = TransactionStore.transactions.size
+    val employeeNames = remember(txSize) {
+        TransactionStore.transactions.mapNotNull { it.safeCreatedByName.takeIf(String::isNotBlank) }.distinct().sorted()
+    }
     val dateFiltered = remember(txSize, dateFilter, CustomDateHolder.selectedDate) {
         TransactionStore.filteredByDate(dateFilter)
     }
-    val filtered = remember(dateFiltered, filterType) {
-        when (filterType) {
+    val filtered = remember(dateFiltered, filterType, filterEmployee) {
+        val byType = when (filterType) {
             "مبيعات" -> dateFiltered.filter { it.type == "بيع" }
             "مشتريات" -> dateFiltered.filter { it.type == "شراء" }
             "مرتجعات" -> dateFiltered.filter { it.type == "مرتجع" }
             else -> dateFiltered
         }
+        if (filterEmployee == "الكل") byType else byType.filter { it.safeCreatedByName == filterEmployee }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -124,6 +130,20 @@ fun TransactionsScreen(
                     dateFilter = dateFilter,
                     onDateFilterChange = { dateFilter = it }
                 )
+                if ((CurrentUser.isSuperAdmin || CurrentUser.isManager || CurrentUser.isAccountant) && employeeNames.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        (listOf("الكل") + employeeNames.take(4)).forEach { emp ->
+                            FilterChip(
+                                selected = filterEmployee == emp,
+                                onClick = { filterEmployee = emp },
+                                label = { Text(if (emp == "الكل") "كل الموظفين" else "👤 $emp", fontSize = 10.sp, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
                 if (CurrentUser.canAddSale) {
                     Button(
                         onClick = { initialType = ""; showAddDialog = true },
@@ -233,7 +253,9 @@ fun TransactionsScreen(
             preselectedProductId = initialProductId,
             onDismiss = { showAddDialog = false; initialType = ""; initialProductId = "" },
             onConfirm = { party, type, total, paid, lineItems, discount, taxPercent, paymentMethod, dueDate, discountType, discountValue ->
-                if (!SubscriptionManager.canAddTransaction()) {
+                if (type == "بيع" && SettingsStore.requireOpenShift && com.cigshop.accounting.core.data.ShiftStore.currentOpenShift == null) {
+                    showOpenShiftDialog = true
+                } else if (!SubscriptionManager.canAddTransaction()) {
                     subscriptionLimitMessage = "⚠️ وصلت للحد الأقصى (${SubscriptionManager.txMonthlyLimit} معاملة هذا الشهر) في الباقة المجانية. تواصل مع المسؤول للترقية."
                     showAddDialog = false
                     initialType = ""
@@ -248,6 +270,17 @@ fun TransactionsScreen(
                         subscriptionLimitMessage = "⚠️ ${e.message}"
                     }
                 }
+            }
+        )
+    }
+
+    if (showOpenShiftDialog) {
+        com.cigshop.accounting.feature.shifts.OpenShiftDialog(
+            onDismiss = { showOpenShiftDialog = false },
+            onConfirm = { openingCash, notes ->
+                val created = com.cigshop.accounting.core.data.ShiftStore.openShift(openingCash, notes)
+                AuditLogStore.log("فتح", "وردية", "كاشير: ${created.cashierName}")
+                showOpenShiftDialog = false
             }
         )
     }

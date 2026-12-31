@@ -230,12 +230,33 @@ fun BarcodeScannerDialogFull(
 }
 
 @Composable
-@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 private fun CameraPreview(
     onBarcodeDetected: (String) -> Unit,
     torchOn: Boolean,
     useFrontCamera: Boolean,
     onCameraReady: (Camera) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    InlineBarcodeCameraPreview(
+        onBarcodeDetected = onBarcodeDetected,
+        torchOn = torchOn,
+        useFrontCamera = useFrontCamera,
+        cooldownMs = 500L,
+        ignoreDuplicate = SettingsStore.ignoreDuplicateBarcode,
+        onCameraReady = onCameraReady,
+        modifier = modifier
+    )
+}
+
+@Composable
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
+fun InlineBarcodeCameraPreview(
+    onBarcodeDetected: (String) -> Unit,
+    torchOn: Boolean,
+    useFrontCamera: Boolean,
+    cooldownMs: Long = 1200L,
+    ignoreDuplicate: Boolean = false,
+    onCameraReady: (Camera) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -259,6 +280,9 @@ private fun CameraPreview(
     val lastRead = remember { java.util.concurrent.atomic.AtomicReference("") }
     val readCount = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     val confirmedBarcode = remember { java.util.concurrent.atomic.AtomicReference("") }
+    val currentOnDetected by rememberUpdatedState(onBarcodeDetected)
+    val currentIgnoreDuplicate by rememberUpdatedState(ignoreDuplicate)
+    val currentCooldownMs by rememberUpdatedState(cooldownMs)
     val REQUIRED_READS = 3
 
     LaunchedEffect(useFrontCamera) { detected.set(false) }
@@ -278,72 +302,71 @@ private fun CameraPreview(
     }
 
     key(useFrontCamera) {
-    AndroidView(
-        factory = { ctx ->
-            val previewView = PreviewView(ctx)
-            val future = ProcessCameraProvider.getInstance(ctx)
-            future.addListener({
-                try {
-                    val cameraProvider = future.get()
-                    val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                    val previewBuilder = Preview.Builder()
-                    if (SettingsStore.cameraAutoFocus) {
-                        androidx.camera.camera2.interop.Camera2Interop.Extender(previewBuilder)
-                            .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                    }
-                    val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider }
-                    val analysis = ImageAnalysis.Builder()
-                        .setTargetResolution(Size(1280, 720))
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build().also { ia ->
-                            ia.setAnalyzer(executor) { imageProxy ->
-                                val mediaImage = imageProxy.image
-                                if (mediaImage != null && !detected.get()) {
-                                    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-                                    scanner.process(image)
-                                        .addOnSuccessListener { barcodes ->
-                                            val bc = barcodes.firstOrNull { it.valueType == Barcode.TYPE_PRODUCT }
-                                                ?: barcodes.firstOrNull { it.rawValue != null }
-                                            if (bc?.rawValue != null && !detected.get()) {
-                                                val value = bc.rawValue!!
-                                                if (value == lastRead.get()) {
-                                                    val count = readCount.incrementAndGet()
-                                                    if (count >= REQUIRED_READS && detected.compareAndSet(false, true)) {
-                                                        val isRepeat = SettingsStore.ignoreDuplicateBarcode && value == confirmedBarcode.get()
-                                                        if (!isRepeat) {
-                                                            confirmedBarcode.set(value)
-                                                            try { MediaPlayer.create(ctx, com.cigshop.accounting.R.raw.store_scanner_beep)?.apply { setOnCompletionListener { release() }; start() } } catch (_: Exception) {}
-                                                            onBarcodeDetected(value)
+        AndroidView(
+            factory = { ctx ->
+                val previewView = PreviewView(ctx)
+                val future = ProcessCameraProvider.getInstance(ctx)
+                future.addListener({
+                    try {
+                        val cameraProvider = future.get()
+                        val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                        val previewBuilder = Preview.Builder()
+                        if (SettingsStore.cameraAutoFocus) {
+                            androidx.camera.camera2.interop.Camera2Interop.Extender(previewBuilder)
+                                .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                        }
+                        val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider }
+                        val analysis = ImageAnalysis.Builder()
+                            .setTargetResolution(Size(1280, 720))
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build().also { ia ->
+                                ia.setAnalyzer(executor) { imageProxy ->
+                                    val mediaImage = imageProxy.image
+                                    if (mediaImage != null && !detected.get()) {
+                                        val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                                        scanner.process(image)
+                                            .addOnSuccessListener { barcodes ->
+                                                val bc = barcodes.firstOrNull { it.valueType == Barcode.TYPE_PRODUCT }
+                                                    ?: barcodes.firstOrNull { it.rawValue != null }
+                                                if (bc?.rawValue != null && !detected.get()) {
+                                                    val value = bc.rawValue!!
+                                                    if (value == lastRead.get()) {
+                                                        val count = readCount.incrementAndGet()
+                                                        if (count >= REQUIRED_READS && detected.compareAndSet(false, true)) {
+                                                            val isRepeat = currentIgnoreDuplicate && value == confirmedBarcode.get()
+                                                            if (!isRepeat) {
+                                                                confirmedBarcode.set(value)
+                                                                try { MediaPlayer.create(ctx, com.cigshop.accounting.R.raw.store_scanner_beep)?.apply { setOnCompletionListener { release() }; start() } } catch (_: Exception) {}
+                                                                currentOnDetected(value)
+                                                            }
+                                                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                                                lastRead.set("")
+                                                                readCount.set(0)
+                                                                detected.set(false)
+                                                            }, currentCooldownMs)
                                                         }
-                                                        // إعادة تصفير بعد تأخير قصير للسماح بمسح الباركود التالي
-                                                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                                            lastRead.set("")
-                                                            readCount.set(0)
-                                                            detected.set(false)
-                                                        }, 500)
+                                                    } else {
+                                                        lastRead.set(value)
+                                                        readCount.set(1)
                                                     }
-                                                } else {
-                                                    lastRead.set(value)
-                                                    readCount.set(1)
                                                 }
                                             }
-                                        }
-                                        .addOnFailureListener { }
-                                        .addOnCompleteListener { imageProxy.close() }
-                                } else imageProxy.close()
+                                            .addOnFailureListener { }
+                                            .addOnCompleteListener { imageProxy.close() }
+                                    } else imageProxy.close()
+                                }
                             }
-                        }
-                    cameraProvider.unbindAll()
-                    val camera = cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                    onCameraReady(camera)
-                    camera.cameraControl.enableTorch(torchOn)
-                } catch (e: Exception) {
-                    android.util.Log.e("BarcodeScanner", "Camera bind failed", e)
-                }
-            }, ContextCompat.getMainExecutor(ctx))
-            previewView
-        },
-        modifier = modifier
-    )
-    } // end key(useFrontCamera)
+                        cameraProvider.unbindAll()
+                        val camera = cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                        onCameraReady(camera)
+                        camera.cameraControl.enableTorch(torchOn)
+                    } catch (e: Exception) {
+                        android.util.Log.e("BarcodeScanner", "Camera bind failed", e)
+                    }
+                }, ContextCompat.getMainExecutor(ctx))
+                previewView
+            },
+            modifier = modifier
+        )
+    }
 }

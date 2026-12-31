@@ -103,6 +103,7 @@ internal fun AddTransactionDialog(
     var productSearchText by remember { mutableStateOf("") }
     var selectedProduct by remember { mutableStateOf<ProductItem?>(null) }
     var qtyStr by remember { mutableStateOf("") }
+    var useBulkUnit by remember { mutableStateOf(false) }
     var purchasePriceStr by remember { mutableStateOf("") }
     var showQuickAddProduct by remember { mutableStateOf(false) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
@@ -492,7 +493,7 @@ internal fun AddTransactionDialog(
                                                             }
                                                         }
                                                     },
-                                                    onClick = { selectedProduct = product; productSearchText = product.name; productDropdownExpanded = false
+                                                    onClick = { selectedProduct = product; productSearchText = product.name; productDropdownExpanded = false; useBulkUnit = false
                                                         if (txType == "مرتجع") {
                                                             // Customer return → refund at selling price; supplier return → use cost price
                                                             if (selectedParty?.type == PartyKind.CUSTOMER) purchasePriceStr = product.price.toPlainString()
@@ -552,26 +553,54 @@ internal fun AddTransactionDialog(
                                         if (!isCustomerReturn) minOf(netReturnable, prod.stock) else netReturnable
                                     } else 0
                                     val isKiloProduct = prod.mode == "كيلو"
-                                    val inputQtyGrams = if (isKiloProduct) {
+                                    val effectiveBulk = useBulkUnit && prod.hasBulkUnit && txType != "مرتجع"
+                                    val multiplier = if (effectiveBulk) prod.safePackSize else 1
+                                    val inputQtyBase = if (isKiloProduct) {
                                         ((qtyStr.toDoubleOrNull() ?: 0.0) * 1000).toInt()
                                     } else {
-                                        qtyStr.toIntOrNull() ?: 0
+                                        (qtyStr.toIntOrNull() ?: 0) * multiplier
                                     }
-                                    val qtyExceeds = if (txType == "مرتجع") inputQtyGrams > maxReturnQty
-                                        else if (isSale) inputQtyGrams > availableStock
+                                    val qtyExceeds = if (txType == "مرتجع") inputQtyBase > maxReturnQty
+                                        else if (isSale) inputQtyBase > availableStock
                                         else false
                                     if (isSale && txType != "مرتجع" && availableStock <= 0) {
                                         Text("⚠️ هذا المنتج نفد من المخزون", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                                     } else {
-                                        val qtyLabel = if (isKiloProduct) "الكمية (كيلو)" else "الكمية (${prod.mode})"
+                                        if (prod.hasBulkUnit && txType != "مرتجع") {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                FilterChip(
+                                                    selected = !useBulkUnit,
+                                                    onClick = {
+                                                        useBulkUnit = false
+                                                        if (!isSale && prod.safeCostPrice > BigDecimal.ZERO) purchasePriceStr = prod.safeCostPrice.toPlainString()
+                                                    },
+                                                    label = { Text(prod.mode, style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                                FilterChip(
+                                                    selected = useBulkUnit,
+                                                    onClick = {
+                                                        useBulkUnit = true
+                                                        if (!isSale && prod.safeCostPrice > BigDecimal.ZERO) {
+                                                            purchasePriceStr = prod.safeCostPrice.multiply(BigDecimal(prod.safePackSize)).toPlainString()
+                                                        }
+                                                    },
+                                                    label = { Text("${prod.safePackUnitName} (${prod.safePackSize})", style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                        val activeUnitLabel = if (effectiveBulk) prod.safePackUnitName else prod.mode
+                                        val qtyLabel = if (isKiloProduct) "الكمية (كيلو)" else "الكمية ($activeUnitLabel)"
                                         if (txType == "مرتجع") {
                                             val displayStock = if (isKiloProduct) formatKiloStock(maxReturnQty) else "$maxReturnQty ${prod.stockUnit}"
                                             Text("قابل للإرجاع: $displayStock", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         } else if (isSale) {
-                                            val displayStock = if (isKiloProduct) formatKiloStock(availableStock) else "$availableStock ${prod.stockUnit}"
+                                            val displayStock = com.cigshop.accounting.core.data.UnitConversionHelper.formatStockWithBulk(
+                                                availableStock, prod.mode, prod.safePackUnitName, prod.safePackSize
+                                            )
                                             Text("المتوفر: $displayStock", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         } else {
-                                            Text("سعر البيع الحالي: ${MoneyFormatter.format(prod.price)}${prod.priceUnit}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            val currentSellPrice = if (effectiveBulk) prod.effectivePackPrice else prod.price
+                                            Text("سعر البيع الحالي: ${MoneyFormatter.format(currentSellPrice)}/$activeUnitLabel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             OutlinedTextField(
@@ -590,7 +619,7 @@ internal fun AddTransactionDialog(
                                                 OutlinedTextField(
                                                     value = purchasePriceStr,
                                                     onValueChange = { purchasePriceStr = it.filter { c -> c.isDigit() || c == '.' } },
-                                                    label = { Text(if (txType == "مرتجع" && selectedParty?.type == PartyKind.CUSTOMER) "سعر الاسترداد ال${prod.mode} (₪)" else "سعر شراء ال${prod.mode} (₪)") },
+                                                    label = { Text(if (txType == "مرتجع" && selectedParty?.type == PartyKind.CUSTOMER) "سعر الاسترداد ال$activeUnitLabel (₪)" else "سعر شراء ال$activeUnitLabel (₪)") },
                                                     modifier = Modifier.weight(1f),
                                                     singleLine = true,
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
@@ -601,52 +630,43 @@ internal fun AddTransactionDialog(
                                             onClick = {
                                                 val p = selectedProduct ?: return@Button
                                                 val isKilo = p.mode == "كيلو"
-                                                // For kilo: user enters in kilo (decimal), convert to grams internally
-                                                val storedQty = if (isKilo) {
+                                                val entered = if (isKilo) {
                                                     ((qtyStr.toDoubleOrNull() ?: 0.0) * 1000).toInt()
                                                 } else {
                                                     qtyStr.toIntOrNull() ?: 0
                                                 }
-                                                if (storedQty > 0) {
-                                                    val unitPrice = if (isSale) p.price else {
+                                                if (entered > 0) {
+                                                    val customPrice = if (isSale) null else {
                                                         try { BigDecimal(purchasePriceStr) } catch (_: Exception) { BigDecimal.ZERO }
                                                     }
-                                                    if (unitPrice > BigDecimal.ZERO) {
-                                                        var freeQty = 0
-                                                        var offerSaving = BigDecimal.ZERO
-                                                        if (isSale && p.offerEnabled && p.offerBuyQty > 0 && p.offerGetQty > 0) {
-                                                            val groupSize = p.offerBuyQty + p.offerGetQty
-                                                            val sets = storedQty / groupSize
-                                                            freeQty = sets * p.offerGetQty
-                                                            offerSaving = unitPrice * BigDecimal(freeQty)
+                                                    val built = com.cigshop.accounting.core.data.UnitConversionHelper.buildLineItem(
+                                                        product = p,
+                                                        enteredQty = entered,
+                                                        useBulkUnit = effectiveBulk,
+                                                        isSale = isSale,
+                                                        customUnitPrice = customPrice
+                                                    )
+                                                    if (built.unitPrice > BigDecimal.ZERO) {
+                                                        val existingIdx = lineItems.indexOfFirst {
+                                                            it.productId == p.id && it.safeUnitMultiplier == built.safeUnitMultiplier
                                                         }
-                                                        val lineTotal = if (isKilo) {
-                                                            unitPrice * BigDecimal(storedQty) / BigDecimal(1000)
-                                                        } else {
-                                                            unitPrice * BigDecimal(storedQty - freeQty)
-                                                        }
-
-                                                        val existingIdx = lineItems.indexOfFirst { it.productId == p.id }
                                                         if (existingIdx >= 0) {
                                                             val existing = lineItems[existingIdx]
-                                                            val newQty = existing.quantity + storedQty
-                                                            var newFreeQty = 0
-                                                            var newOfferSaving = BigDecimal.ZERO
-                                                            if (isSale && p.offerEnabled && p.offerBuyQty > 0 && p.offerGetQty > 0) {
-                                                                val groupSize = p.offerBuyQty + p.offerGetQty
-                                                                newFreeQty = (newQty / groupSize) * p.offerGetQty
-                                                                newOfferSaving = unitPrice * BigDecimal(newFreeQty)
-                                                            }
-                                                            val newTotal = if (isKilo) {
-                                                                unitPrice * BigDecimal(newQty) / BigDecimal(1000)
-                                                            } else {
-                                                                unitPrice * BigDecimal(newQty - newFreeQty)
-                                                            }
-                                                            lineItems[existingIdx] = existing.copy(quantity = newQty, lineTotal = newTotal, unitPrice = unitPrice, freeQty = newFreeQty, offerSaving = newOfferSaving)
+                                                            val mergedEntered = existing.soldQty.takeIf { it > 0 }?.plus(entered)
+                                                                ?: (existing.quantity + built.quantity)
+                                                            val mergedItem = com.cigshop.accounting.core.data.UnitConversionHelper.buildLineItem(
+                                                                product = p,
+                                                                enteredQty = mergedEntered,
+                                                                useBulkUnit = effectiveBulk,
+                                                                isSale = isSale,
+                                                                customUnitPrice = customPrice
+                                                            )
+                                                            lineItems[existingIdx] = mergedItem
                                                         } else {
-                                                            lineItems.add(TxLineItem(p.id, p.name, storedQty, unitPrice, lineTotal, freeQty, offerSaving))
+                                                            lineItems.add(built)
                                                         }
                                                         selectedProduct = null
+                                                        useBulkUnit = false
                                                         qtyStr = ""
                                                         purchasePriceStr = ""
                                                     }
@@ -655,8 +675,7 @@ internal fun AddTransactionDialog(
                                             enabled = run {
                                                 val isKp = selectedProduct?.mode == "كيلو"
                                                 val qtyOk = if (isKp) (qtyStr.toDoubleOrNull() ?: 0.0) > 0.0 else (qtyStr.toIntOrNull() ?: 0) > 0
-                                                val inputGrams = if (isKp) ((qtyStr.toDoubleOrNull() ?: 0.0) * 1000).toInt() else (qtyStr.toIntOrNull() ?: 0)
-                                                qtyOk && (!isSale || inputGrams <= availableStock) && (isSale || purchasePriceStr.isNotBlank())
+                                                qtyOk && (!isSale || inputQtyBase <= availableStock) && (isSale || purchasePriceStr.isNotBlank())
                                             },
                                             modifier = Modifier.fillMaxWidth(),
                                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
@@ -674,7 +693,7 @@ internal fun AddTransactionDialog(
                                         Column {
                                             Text(li.productName, style = MaterialTheme.typography.bodySmall)
                                             val liProduct = InventoryStore.products.find { it.id == li.productId }
-                                            val qtyDisplay = if (liProduct?.mode == "كيلو") formatKiloStock(li.quantity) else "${li.quantity}"
+                                            val qtyDisplay = com.cigshop.accounting.core.data.UnitConversionHelper.formatLineItemQty(li, liProduct)
                                             Text("$qtyDisplay × ${MoneyFormatter.format(li.unitPrice)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             if (li.freeQty > 0) {
                                                 Text("🎁 ${li.freeQty} مجاناً (وفّرت ${MoneyFormatter.format(li.offerSaving)})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
@@ -987,105 +1006,82 @@ internal fun AddTransactionDialog(
         com.cigshop.accounting.ui.barcode.BarcodeScannerDialogFull(
             isSaleMode = isSale,
             resolveProductName = { sku -> InventoryStore.findByBarcode(sku)?.name },
-            resolveProductUnit = { sku -> InventoryStore.findByBarcode(sku)?.mode },
-            resolveProductPrice = { sku -> InventoryStore.findByBarcode(sku)?.price?.toPlainString() },
+            resolveProductUnit = { sku ->
+                val match = InventoryStore.findByBarcodeWithUnit(sku)
+                if (match?.second == true) match.first.safePackUnitName else match?.first?.mode
+            },
+            resolveProductPrice = { sku ->
+                val match = InventoryStore.findByBarcodeWithUnit(sku)
+                if (match?.second == true) match.first.effectivePackPrice.toPlainString() else match?.first?.price?.toPlainString()
+            },
             onResult = { scannedSku, qty ->
-                val product = InventoryStore.findByBarcode(scannedSku)
+                val match = InventoryStore.findByBarcodeWithUnit(scannedSku)
+                val product = match?.first
+                val isBulkScan = match?.second == true
                 if (product != null && isSale) {
-                    // Sale mode: auto-add to line items and keep scanning
-                    val unitPrice = product.price
-                    val isKilo = product.mode == "كيلو"
-                    // Stock validation
+                    val mult = if (isBulkScan && product.hasBulkUnit) product.safePackSize else 1
+                    val addBase = qty * mult
+                    val alreadyUsed = lineItems.filter { it.productId == product.id }.sumOf { it.quantity }
                     if (product.stock <= 0) {
                         outOfStockMessage = "⚠️ ${product.name}\nمنتهي المخزون"
-                    } else if (unitPrice > BigDecimal.ZERO) {
-                        val existingIdx = lineItems.indexOfFirst { it.productId == product.id }
+                    } else if (alreadyUsed + addBase > product.stock) {
+                        outOfStockMessage = "⚠️ ${product.name}\nالمخزون المتاح: ${product.stock} فقط"
+                    } else {
+                        val existingIdx = lineItems.indexOfFirst { it.productId == product.id && it.safeUnitMultiplier == mult }
                         if (existingIdx >= 0) {
                             val existing = lineItems[existingIdx]
-                            val newQty = existing.quantity + qty
-                            if (newQty > product.stock) {
-                                outOfStockMessage = "⚠️ ${product.name}\nالمخزون المتاح: ${product.stock} فقط"
-                                return@BarcodeScannerDialogFull
-                            }
-                            val newTotal = if (isKilo) {
-                                unitPrice * BigDecimal(newQty) / BigDecimal(1000)
-                            } else {
-                                var freeQty = 0
-                                if (product.offerEnabled && product.offerBuyQty > 0 && product.offerGetQty > 0) {
-                                    val groupSize = product.offerBuyQty + product.offerGetQty
-                                    freeQty = (newQty / groupSize) * product.offerGetQty
-                                }
-                                unitPrice * BigDecimal(newQty - freeQty)
-                            }
-                            var freeQty = 0
-                            var offerSaving = BigDecimal.ZERO
-                            if (product.offerEnabled && product.offerBuyQty > 0 && product.offerGetQty > 0) {
-                                val groupSize = product.offerBuyQty + product.offerGetQty
-                                freeQty = (newQty / groupSize) * product.offerGetQty
-                                offerSaving = unitPrice * BigDecimal(freeQty)
-                            }
-                            lineItems[existingIdx] = existing.copy(quantity = newQty, lineTotal = newTotal, unitPrice = unitPrice, freeQty = freeQty, offerSaving = offerSaving)
+                            val mergedEntered = existing.soldQty.takeIf { it > 0 }?.plus(qty) ?: (existing.quantity + addBase)
+                            lineItems[existingIdx] = com.cigshop.accounting.core.data.UnitConversionHelper.buildLineItem(
+                                product = product,
+                                enteredQty = mergedEntered,
+                                useBulkUnit = isBulkScan,
+                                isSale = true
+                            )
                         } else {
-                            if (qty > product.stock) {
-                                outOfStockMessage = "⚠️ ${product.name}\nالمخزون المتاح: ${product.stock} فقط"
-                                return@BarcodeScannerDialogFull
-                            }
-                            var freeQty = 0
-                            var offerSaving = BigDecimal.ZERO
-                            if (product.offerEnabled && product.offerBuyQty > 0 && product.offerGetQty > 0) {
-                                val groupSize = product.offerBuyQty + product.offerGetQty
-                                freeQty = (qty / groupSize) * product.offerGetQty
-                                offerSaving = unitPrice * BigDecimal(freeQty)
-                            }
-                            val lineTotal = if (isKilo) {
-                                unitPrice * BigDecimal(qty) / BigDecimal(1000)
-                            } else {
-                                unitPrice * BigDecimal(qty - freeQty)
-                            }
-                            lineItems.add(TxLineItem(product.id, product.name, qty, unitPrice, lineTotal, freeQty, offerSaving))
+                            lineItems.add(
+                                com.cigshop.accounting.core.data.UnitConversionHelper.buildLineItem(
+                                    product = product,
+                                    enteredQty = qty,
+                                    useBulkUnit = isBulkScan,
+                                    isSale = true
+                                )
+                            )
                         }
                     }
-                    // Don't close dialog - keep scanning
                 } else if (product != null) {
-                    // Purchase mode: select product and close
                     showBarcodeScanner = false
                     selectedProduct = product
+                    useBulkUnit = isBulkScan
                     qtyStr = qty.toString()
                     if (product.safeCostPrice > BigDecimal.ZERO) {
-                        purchasePriceStr = product.safeCostPrice.toPlainString()
+                        val cost = if (isBulkScan && product.hasBulkUnit) product.safeCostPrice.multiply(BigDecimal(product.safePackSize)) else product.safeCostPrice
+                        purchasePriceStr = cost.toPlainString()
                     }
                 } else if (!isSale) {
-                    // Product not found and it's a purchase: open add product dialog
                     showBarcodeScanner = false
                     scannedBarcode = scannedSku
                     showQuickAddProduct = true
                 }
             },
             onQuantityChanged = { scannedSku, newQty ->
-                val product = InventoryStore.findByBarcode(scannedSku)
+                val match = InventoryStore.findByBarcodeWithUnit(scannedSku)
+                val product = match?.first
+                val isBulkScan = match?.second == true
                 if (product != null && isSale) {
-                    if (newQty > product.stock) {
+                    val mult = if (isBulkScan && product.hasBulkUnit) product.safePackSize else 1
+                    val idx = lineItems.indexOfFirst { it.productId == product.id && it.safeUnitMultiplier == mult }
+                    val otherUsed = lineItems.filterIndexed { i, it -> i != idx && it.productId == product.id }.sumOf { it.quantity }
+                    if (otherUsed + newQty * mult > product.stock) {
                         outOfStockMessage = "⚠️ ${product.name}\nالمخزون المتاح: ${product.stock} فقط"
                         return@BarcodeScannerDialogFull
                     }
-                    val idx = lineItems.indexOfFirst { it.productId == product.id }
                     if (idx >= 0) {
-                        val existing = lineItems[idx]
-                        val unitPrice = product.price
-                        val isKilo = product.mode == "كيلو"
-                        var freeQty = 0
-                        var offerSaving = BigDecimal.ZERO
-                        if (product.offerEnabled && product.offerBuyQty > 0 && product.offerGetQty > 0) {
-                            val groupSize = product.offerBuyQty + product.offerGetQty
-                            freeQty = (newQty / groupSize) * product.offerGetQty
-                            offerSaving = unitPrice * BigDecimal(freeQty)
-                        }
-                        val lineTotal = if (isKilo) {
-                            unitPrice * BigDecimal(newQty) / BigDecimal(1000)
-                        } else {
-                            unitPrice * BigDecimal(newQty - freeQty)
-                        }
-                        lineItems[idx] = existing.copy(quantity = newQty, lineTotal = lineTotal, unitPrice = unitPrice, freeQty = freeQty, offerSaving = offerSaving)
+                        lineItems[idx] = com.cigshop.accounting.core.data.UnitConversionHelper.buildLineItem(
+                            product = product,
+                            enteredQty = newQty,
+                            useBulkUnit = isBulkScan,
+                            isSale = true
+                        )
                     }
                 }
             },
@@ -1124,10 +1120,27 @@ internal fun AddTransactionDialog(
             initialSku = scannedBarcode,
             showQty = false,
             onDismiss = { showQuickAddProduct = false; scannedBarcode = "" },
-            onConfirm = { name, sku, mode, qty, price, category, costPrice, offerEnabled, offerBuyQty, offerGetQty, _, extraBarcodes ->
-                val product = InventoryStore.add(name, sku, mode, if (isSale) 0 else qty, price, category, costPrice, offerEnabled, offerBuyQty, offerGetQty, extraBarcodes = extraBarcodes)
-                AuditLogStore.log("إضافة", "منتج", name)
+            onConfirm = { form ->
+                val product = InventoryStore.add(
+                    name = form.name,
+                    sku = form.sku,
+                    mode = form.unit,
+                    qty = if (isSale) 0 else form.qty,
+                    price = form.price,
+                    category = form.category,
+                    costPrice = form.costPrice,
+                    offerEnabled = form.offerEnabled,
+                    offerBuyQty = form.offerBuyQty,
+                    offerGetQty = form.offerGetQty,
+                    extraBarcodes = form.extraBarcodes,
+                    packUnitName = form.packUnitName,
+                    packSize = form.packSize,
+                    packPrice = form.packPrice,
+                    packBarcode = form.packBarcode
+                )
+                AuditLogStore.log("إضافة", "منتج", form.name)
                 selectedProduct = product
+                useBulkUnit = false
                 if (!isSale && product.safeCostPrice > BigDecimal.ZERO) purchasePriceStr = product.safeCostPrice.toPlainString()
                 showQuickAddProduct = false
                 scannedBarcode = ""

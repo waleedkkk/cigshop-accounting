@@ -41,6 +41,7 @@ object BackupManager {
             val pays = db.paymentDao().getActiveAll().map { it.toDomain() }
             val dels = db.deliveryDao().getActiveAll().map { it.toDomain() }
             val audits = db.auditLogDao().getActiveAll().map { it.toDomain() }
+            val shifts = db.shiftDao().getActiveAll().map { it.toDomain() }
 
             allData["transactions"] = backupGson.toJson(txs)
             allData["expenses"] = backupGson.toJson(exps)
@@ -50,6 +51,7 @@ object BackupManager {
             allData["payments"] = backupGson.toJson(pays)
             allData["deliveries"] = backupGson.toJson(dels)
             allData["audit_log"] = backupGson.toJson(audits)
+            allData["shifts"] = backupGson.toJson(shifts)
         }
         return backupGson.toJson(allData)
     }
@@ -110,6 +112,7 @@ object BackupManager {
         val pays: List<PaymentRecord> = parseList("payments", object : TypeToken<List<PaymentRecord>>() {}.type)
         val dels: List<DeliveryItem> = parseList("deliveries", object : TypeToken<List<DeliveryItem>>() {}.type)
         val audits: List<AuditEntry> = parseList("audit_log", object : TypeToken<List<AuditEntry>>() {}.type)
+        val shifts: List<ShiftItem> = parseList("shifts", object : TypeToken<List<ShiftItem>>() {}.type)
 
         db.runInTransaction {
             db.transactionDao().deleteAll()
@@ -119,6 +122,7 @@ object BackupManager {
             db.paymentDao().deleteAll()
             db.deliveryDao().deleteAll()
             db.auditLogDao().deleteAll()
+            db.shiftDao().deleteAll()
             db.syncOutboxDao().deleteAll()
             db.syncMetadataDao().deleteAll()
 
@@ -130,6 +134,7 @@ object BackupManager {
             if (pays.isNotEmpty()) db.paymentDao().upsertAll(pays.map { it.toEntity() })
             if (dels.isNotEmpty()) db.deliveryDao().upsertAll(dels.map { it.toEntity() })
             if (audits.isNotEmpty()) db.auditLogDao().upsertAll(audits.map { it.toEntity() })
+            if (shifts.isNotEmpty()) db.shiftDao().upsertAll(shifts.map { it.toEntity() })
 
             // Queue restored records for upload on next sync
             txs.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("transactions:${it.id}", "transactions", it.id, "UPSERT", it.updatedAt, now)) }
@@ -139,6 +144,7 @@ object BackupManager {
             pays.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("payments:${it.id}", "payments", it.id, "UPSERT", it.updatedAt, now)) }
             dels.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("deliveries:${it.id}", "deliveries", it.id, "UPSERT", it.updatedAt, now)) }
             audits.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("audit_log:${it.id}", "audit_log", it.id, "UPSERT", it.updatedAt, now)) }
+            shifts.forEach { db.syncOutboxDao().upsert(SyncOutboxEntity("shifts:${it.id}", "shifts", it.id, "UPSERT", it.updatedAt, now)) }
 
             db.syncMetadataDao().upsert(SyncMetadataEntity("initial_push", lastPushedAt = now))
         }
@@ -153,6 +159,7 @@ object BackupManager {
         PaymentStore.loadFromDisk()
         DeliveryStore.loadFromDisk()
         AuditLogStore.loadFromDisk()
+        ShiftStore.loadFromDisk()
     }
 
     fun clearAllData() {
@@ -170,6 +177,7 @@ object BackupManager {
     private fun clearInMemoryStores() {
         TransactionStore.transactions.clear()
         ExpenseStore.expenses.clear()
+        ShiftStore.shifts.clear()
         InventoryStore.products.clear()
         PartyStore.customers.clear()
         PartyStore.suppliers.clear()

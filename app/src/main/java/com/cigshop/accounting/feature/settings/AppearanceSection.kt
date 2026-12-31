@@ -170,6 +170,7 @@ internal fun FabCustomizationSection(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 val allActions = listOf(
+                    "pos" to "⚡ بيع سريع (POS)",
                     "sale" to "💵 بيع سريع",
                     "purchase" to "📦 شراء سريع",
                     "expense" to "🧾 مصروف سريع",

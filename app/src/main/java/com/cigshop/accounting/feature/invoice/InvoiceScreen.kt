@@ -101,6 +101,9 @@ fun InvoiceScreen(
                         InvoiceRow("التاريخ", tx.date)
                         InvoiceRow("النوع", tx.type)
                         InvoiceRow(if (tx.type == "بيع") "الزبون" else "المورد", tx.party)
+                        if (tx.safeCreatedByName.isNotBlank()) {
+                            InvoiceRow("الموظف", tx.safeCreatedByName)
+                        }
                         if (tx.safePaymentMethod.isNotEmpty()) {
                             InvoiceRow("طريقة الدفع", tx.safePaymentMethod)
                         }
@@ -116,7 +119,7 @@ fun InvoiceScreen(
                             tx.safeLineItems.forEach { li ->
                                 Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                     val liProduct = InventoryStore.products.find { it.id == li.productId }
-                                    val qtyDisplay = if (liProduct?.mode == "كيلو") formatKiloQty(li.quantity) else "${li.quantity}"
+                                    val qtyDisplay = com.cigshop.accounting.core.data.UnitConversionHelper.formatLineItemQty(li, liProduct)
                                     Text("${li.productName} × $qtyDisplay", style = MaterialTheme.typography.bodyMedium)
                                     Text(MoneyFormatter.format(li.lineTotal), style = MaterialTheme.typography.bodyMedium)
                                 }
@@ -227,12 +230,13 @@ private fun shareInvoiceText(context: Context, tx: TxItem) {
         appendLine("التاريخ: ${tx.date}")
         appendLine("النوع: ${tx.type}")
         appendLine(if (tx.type == "بيع") "العميل: ${tx.party}" else "المورد: ${tx.party}")
+        if (tx.safeCreatedByName.isNotBlank()) appendLine("الموظف: ${tx.safeCreatedByName}")
         if (tx.safePaymentMethod.isNotEmpty()) appendLine("طريقة الدفع: ${tx.safePaymentMethod}")
         appendLine("───────────────────────")
         if (tx.safeLineItems.isNotEmpty()) {
             tx.safeLineItems.forEach { li ->
                 val liProd = InventoryStore.products.find { it.id == li.productId }
-                val qtyDisp = if (liProd?.mode == "كيلو") formatKiloQty(li.quantity) else "${li.quantity}"
+                val qtyDisp = com.cigshop.accounting.core.data.UnitConversionHelper.formatLineItemQty(li, liProd)
                 appendLine("${li.productName} × $qtyDisp = ${MoneyFormatter.format(li.lineTotal)}")
             }
             appendLine("───────────────────────")
@@ -324,6 +328,9 @@ private fun shareInvoicePdf(context: Context, tx: TxItem) {
     drawRow("التاريخ", tx.date)
     drawRow("النوع", tx.type)
     drawRow(if (tx.type == "بيع") "الزبون" else "المورد", tx.party)
+    if (tx.safeCreatedByName.isNotBlank()) {
+        drawRow("الموظف", tx.safeCreatedByName)
+    }
     if (tx.safePaymentMethod.isNotEmpty()) {
         drawRow("طريقة الدفع", tx.safePaymentMethod)
     }
@@ -349,7 +356,7 @@ private fun shareInvoicePdf(context: Context, tx: TxItem) {
 
         tx.safeLineItems.forEach { li ->
             val liProd = InventoryStore.products.find { it.id == li.productId }
-            val qtyDisp = if (liProd?.mode == "كيلو") formatKiloQty(li.quantity, withUnit = false) else "${li.quantity}"
+            val qtyDisp = com.cigshop.accounting.core.data.UnitConversionHelper.formatLineItemQty(li, liProd)
             canvas.drawText(li.productName, rightX, y, bodyPaint)
             canvas.drawText(qtyDisp, pageWidth / 2f, y, Paint().apply {
                 textSize = 12f; textAlign = Paint.Align.CENTER; isAntiAlias = true

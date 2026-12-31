@@ -9,7 +9,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["updatedAt"]),
         Index(value = ["deletedAt"]),
-        Index(value = ["party"])
+        Index(value = ["party"]),
+        Index(value = ["shiftId"])
     ]
 )
 data class TransactionEntity(
@@ -33,12 +34,15 @@ data class TransactionEntity(
     val discountType: String,
     val discountValue: String,
     val taxPercent: String,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null
 )
 
 @Entity(
     tableName = "expenses",
-    indices = [Index(value = ["updatedAt"]), Index(value = ["deletedAt"])]
+    indices = [Index(value = ["updatedAt"]), Index(value = ["deletedAt"]), Index(value = ["shiftId"])]
 )
 data class ExpenseEntity(
     @PrimaryKey val id: String,
@@ -57,7 +61,10 @@ data class ExpenseEntity(
     val lastGenerated: String,
     val isVariableAmount: Boolean,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null
 )
 
 @Entity(
@@ -83,7 +90,11 @@ data class ProductEntity(
     val imagePath: String,
     val imageUrl: String,
     val extraBarcodesJson: String,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val packUnitName: String = "",
+    val packSize: Int = 1,
+    val packPrice: String = "0",
+    val packBarcode: String = ""
 )
 
 @Entity(
@@ -103,7 +114,7 @@ data class PartyEntity(
 
 @Entity(
     tableName = "payments",
-    indices = [Index(value = ["updatedAt"]), Index(value = ["deletedAt"]), Index(value = ["partyName"])]
+    indices = [Index(value = ["updatedAt"]), Index(value = ["deletedAt"]), Index(value = ["partyName"]), Index(value = ["shiftId"])]
 )
 data class PaymentEntity(
     @PrimaryKey val id: String,
@@ -114,7 +125,10 @@ data class PaymentEntity(
     val notes: String,
     val txId: String?,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val shiftId: String? = null
 )
 
 @Entity(
@@ -151,6 +165,34 @@ data class AuditEntryEntity(
     val target: String,
     val details: String,
     val updatedAt: Long,
+    val deletedAt: Long? = null
+)
+
+@Entity(
+    tableName = "shifts",
+    indices = [Index(value = ["updatedAt"]), Index(value = ["deletedAt"]), Index(value = ["status"])]
+)
+data class ShiftEntity(
+    @PrimaryKey val id: String,
+    val cashierUid: String = "",
+    val cashierName: String = "",
+    val openedAt: Long = 0L,
+    val closedAt: Long? = null,
+    val openingCash: String = "0",
+    val expectedCash: String = "0",
+    val closingCash: String? = null,
+    val cashDifference: String? = null,
+    val totalSales: String = "0",
+    val cashSales: String = "0",
+    val nonCashSales: String = "0",
+    val creditSales: String = "0",
+    val totalReturns: String = "0",
+    val totalExpenses: String = "0",
+    val totalCollections: String = "0",
+    val txCount: Int = 0,
+    val status: String = "OPEN",
+    val notes: String = "",
+    val updatedAt: Long = 0L,
     val deletedAt: Long? = null
 )
 

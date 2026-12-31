@@ -374,6 +374,34 @@ fun DashboardScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Active Shift Status Banner
+            item {
+                val activeShift = com.cigshop.accounting.core.data.ShiftStore.currentOpenShift
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onNavigate(Screen.Shifts.route) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (activeShift != null) Color(0xFF2E7D32).copy(alpha = 0.12f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            if (activeShift != null) "🟢 وردية مفتوحة: ${activeShift.cashierName}"
+                            else "⏱️ لا توجد وردية مفتوحة — اضغط لفتح وردية",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (activeShift != null) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text("إدارة ←", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+
             // Gradient metric cards — 2×2 grid
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -416,50 +444,69 @@ fun DashboardScreen(
                 }
             }
 
-            // Quick Actions Row 1: بيع + شراء + مصروف
+            // Quick Actions Row 1: بيع سريع POS + بيع + شراء + مصروف
             item {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (CurrentUser.canAddSale) {
+                        Button(
+                            onClick = { onNavigate(Screen.QuickPos.route) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100))
+                        ) { Text("⚡ بيع سريع", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                         OutlinedButton(
                             onClick = { onNavigate(transactionsRoute(autoOpen = true, type = "بيع")) },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text("💵 بيع", style = MaterialTheme.typography.labelSmall) }
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                        ) { Text("💵 بيع", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     }
                     if (CurrentUser.canAddPurchase) {
                         OutlinedButton(
                             onClick = { onNavigate(transactionsRoute(autoOpen = true, type = "شراء")) },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text("📦 شراء", style = MaterialTheme.typography.labelSmall) }
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                        ) { Text("📦 شراء", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     }
                     if (CurrentUser.canEditData) {
                         OutlinedButton(
                             onClick = { onNavigate(expensesRoute(autoOpen = true)) },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text("🧾 مصروف", style = MaterialTheme.typography.labelSmall) }
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                        ) { Text("🧾 مصروف", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     }
                 }
             }
-            // Quick Actions Row 2: تقارير + سجل + توصيلات
+            // Quick Actions Row 2: ورديات + تقارير + سجل + توصيلات
             item {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
+                        onClick = { onNavigate(Screen.Shifts.route) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text("⏱️ ورديات", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    OutlinedButton(
                         onClick = { onNavigate(Screen.Reports.route) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) { Text("📊 تقارير", style = MaterialTheme.typography.labelSmall) }
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text("📊 تقارير", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     OutlinedButton(
                         onClick = { onNavigate(Screen.AuditLog.route) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) { Text("📋 سجل", style = MaterialTheme.typography.labelSmall) }
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text("📋 سجل", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     OutlinedButton(
                         onClick = { onNavigate(Screen.Deliveries.route) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) { Text("🚚 توصيلات", style = MaterialTheme.typography.labelSmall) }
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) { Text("🚚 توصيلات", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                 }
             }
 

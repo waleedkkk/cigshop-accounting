@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS public.transaction_line_items CASCADE;
 DROP TABLE IF EXISTS public.transactions CASCADE;
 DROP TABLE IF EXISTS public.payments CASCADE;
 DROP TABLE IF EXISTS public.expenses CASCADE;
+DROP TABLE IF EXISTS public.shifts CASCADE;
 DROP TABLE IF EXISTS public.products CASCADE;
 DROP TABLE IF EXISTS public.parties CASCADE;
 DROP TABLE IF EXISTS public.audit_log CASCADE;
@@ -99,6 +100,9 @@ CREATE TABLE public.transactions (
     discount_type    text,
     discount_value   text NOT NULL DEFAULT '0',
     tax_percent      text NOT NULL DEFAULT '0',
+    created_by_uid   text NOT NULL DEFAULT '',
+    created_by_name  text NOT NULL DEFAULT '',
+    shift_id         text DEFAULT NULL,
     updated_at       bigint NOT NULL DEFAULT 0,
     deleted_at       bigint DEFAULT NULL,
     owner_phone      text NOT NULL DEFAULT '',
@@ -108,20 +112,23 @@ CREATE TABLE public.transactions (
 
 -- transaction_line_items
 CREATE TABLE public.transaction_line_items (
-    id           text NOT NULL,
-    tx_id        text NOT NULL DEFAULT '',
-    product_id   text NOT NULL DEFAULT '',
-    product_name text NOT NULL DEFAULT '',
-    quantity     bigint NOT NULL DEFAULT 0,
-    unit_price   text NOT NULL DEFAULT '0',
-    line_total   text NOT NULL DEFAULT '0',
-    free_qty     bigint NOT NULL DEFAULT 0,
-    offer_saving text NOT NULL DEFAULT '0',
-    cost_at_sale text NOT NULL DEFAULT '0',
-    updated_at   bigint NOT NULL DEFAULT 0,
-    deleted_at   bigint DEFAULT NULL,
-    owner_phone  text NOT NULL DEFAULT '',
-    owner_uid    uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
+    id              text NOT NULL,
+    tx_id           text NOT NULL DEFAULT '',
+    product_id      text NOT NULL DEFAULT '',
+    product_name    text NOT NULL DEFAULT '',
+    quantity        bigint NOT NULL DEFAULT 0,
+    unit_price      text NOT NULL DEFAULT '0',
+    line_total      text NOT NULL DEFAULT '0',
+    free_qty        bigint NOT NULL DEFAULT 0,
+    offer_saving    text NOT NULL DEFAULT '0',
+    cost_at_sale    text NOT NULL DEFAULT '0',
+    sold_unit       text NOT NULL DEFAULT '',
+    sold_qty        integer NOT NULL DEFAULT 0,
+    unit_multiplier integer NOT NULL DEFAULT 1 CHECK (unit_multiplier >= 1),
+    updated_at      bigint NOT NULL DEFAULT 0,
+    deleted_at      bigint DEFAULT NULL,
+    owner_phone     text NOT NULL DEFAULT '',
+    owner_uid       uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
 );
 
@@ -142,6 +149,9 @@ CREATE TABLE public.expenses (
     recurring_frequency  text,
     last_generated       text,
     is_variable_amount   boolean NOT NULL DEFAULT false,
+    created_by_uid       text NOT NULL DEFAULT '',
+    created_by_name      text NOT NULL DEFAULT '',
+    shift_id             text DEFAULT NULL,
     updated_at           bigint NOT NULL DEFAULT 0,
     deleted_at           bigint DEFAULT NULL,
     owner_phone          text NOT NULL DEFAULT '',
@@ -167,6 +177,10 @@ CREATE TABLE public.products (
     offer_get_qty  bigint NOT NULL DEFAULT 0,
     image_url      text,
     extra_barcodes text,
+    pack_unit_name text NOT NULL DEFAULT '',
+    pack_size      integer NOT NULL DEFAULT 1 CHECK (pack_size >= 1),
+    pack_price     text NOT NULL DEFAULT '0',
+    pack_barcode   text NOT NULL DEFAULT '',
     updated_at     bigint NOT NULL DEFAULT 0,
     deleted_at     bigint DEFAULT NULL,
     owner_phone    text NOT NULL DEFAULT '',
@@ -191,17 +205,48 @@ CREATE TABLE public.parties (
 
 -- payments
 CREATE TABLE public.payments (
-    id          text NOT NULL,
-    date        text NOT NULL DEFAULT '',
-    party_name  text NOT NULL DEFAULT '',
-    amount      text NOT NULL DEFAULT '0',
-    method      text NOT NULL DEFAULT '',
-    notes       text NOT NULL DEFAULT '',
-    tx_id       text,
-    updated_at  bigint NOT NULL DEFAULT 0,
-    deleted_at  bigint DEFAULT NULL,
-    owner_phone text NOT NULL DEFAULT '',
-    owner_uid   uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
+    id              text NOT NULL,
+    date            text NOT NULL DEFAULT '',
+    party_name      text NOT NULL DEFAULT '',
+    amount          text NOT NULL DEFAULT '0',
+    method          text NOT NULL DEFAULT '',
+    notes           text NOT NULL DEFAULT '',
+    tx_id           text,
+    created_by_uid  text NOT NULL DEFAULT '',
+    created_by_name text NOT NULL DEFAULT '',
+    shift_id        text DEFAULT NULL,
+    updated_at      bigint NOT NULL DEFAULT 0,
+    deleted_at      bigint DEFAULT NULL,
+    owner_phone     text NOT NULL DEFAULT '',
+    owner_uid       uuid REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
+    PRIMARY KEY (owner_phone, id)
+);
+
+-- shifts (cash drawer & Z-Report)
+CREATE TABLE public.shifts (
+    id                text    NOT NULL,
+    cashier_uid       text    NOT NULL DEFAULT '',
+    cashier_name      text    NOT NULL DEFAULT '',
+    opened_at         bigint  NOT NULL DEFAULT 0,
+    closed_at         bigint  DEFAULT NULL,
+    opening_cash      text    NOT NULL DEFAULT '0',
+    expected_cash     text    NOT NULL DEFAULT '0',
+    closing_cash      text    DEFAULT NULL,
+    cash_difference   text    DEFAULT NULL,
+    total_sales       text    NOT NULL DEFAULT '0',
+    cash_sales        text    NOT NULL DEFAULT '0',
+    non_cash_sales    text    NOT NULL DEFAULT '0',
+    credit_sales      text    NOT NULL DEFAULT '0',
+    total_returns     text    NOT NULL DEFAULT '0',
+    total_expenses    text    NOT NULL DEFAULT '0',
+    total_collections text    NOT NULL DEFAULT '0',
+    tx_count          integer NOT NULL DEFAULT 0,
+    status            text    NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+    notes             text    NOT NULL DEFAULT '',
+    updated_at        bigint  NOT NULL DEFAULT 0,
+    deleted_at        bigint  DEFAULT NULL,
+    owner_phone       text    NOT NULL DEFAULT '',
+    owner_uid         uuid    REFERENCES auth.users(id) DEFAULT public.current_tenant_uid(),
     PRIMARY KEY (owner_phone, id)
 );
 
@@ -362,6 +407,7 @@ ALTER TABLE public.users                  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transaction_line_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.expenses               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.shifts                 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.parties                ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments               ENABLE ROW LEVEL SECURITY;
@@ -383,6 +429,7 @@ REVOKE ALL ON TABLE public.users                  FROM anon;
 REVOKE ALL ON TABLE public.transactions           FROM anon;
 REVOKE ALL ON TABLE public.transaction_line_items FROM anon;
 REVOKE ALL ON TABLE public.expenses               FROM anon;
+REVOKE ALL ON TABLE public.shifts                 FROM anon;
 REVOKE ALL ON TABLE public.products               FROM anon;
 REVOKE ALL ON TABLE public.parties                FROM anon;
 REVOKE ALL ON TABLE public.payments               FROM anon;
@@ -578,6 +625,11 @@ CREATE POLICY expenses_owner_or_admin_all
     USING (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()))
     WITH CHECK (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()));
 
+CREATE POLICY shifts_owner_or_admin_all
+    ON public.shifts FOR ALL TO authenticated
+    USING (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()))
+    WITH CHECK (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()));
+
 CREATE POLICY products_owner_or_admin_all
     ON public.products FOR ALL TO authenticated
     USING (owner_uid = (select public.current_tenant_uid()) OR (select public.is_platform_admin()))
@@ -630,6 +682,12 @@ CREATE INDEX idx_transaction_line_items_owner_updated ON public.transaction_line
 CREATE INDEX idx_expenses_owner                   ON public.expenses(owner_phone);
 CREATE INDEX idx_expenses_owner_uid               ON public.expenses(owner_uid);
 CREATE INDEX idx_expenses_owner_updated           ON public.expenses(owner_uid, updated_at);
+CREATE INDEX idx_expenses_owner_shift             ON public.expenses(owner_uid, shift_id) WHERE shift_id IS NOT NULL;
+CREATE INDEX idx_shifts_owner_uid                 ON public.shifts(owner_uid);
+CREATE INDEX idx_shifts_owner_updated             ON public.shifts(owner_uid, updated_at);
+CREATE INDEX idx_shifts_open_partial              ON public.shifts(owner_uid) WHERE status = 'OPEN' AND deleted_at IS NULL;
+CREATE INDEX idx_transactions_owner_shift         ON public.transactions(owner_uid, shift_id) WHERE shift_id IS NOT NULL;
+CREATE INDEX idx_payments_owner_shift             ON public.payments(owner_uid, shift_id) WHERE shift_id IS NOT NULL;
 CREATE INDEX idx_products_owner                   ON public.products(owner_phone);
 CREATE INDEX idx_products_owner_uid               ON public.products(owner_uid);
 CREATE INDEX idx_products_owner_updated           ON public.products(owner_uid, updated_at);

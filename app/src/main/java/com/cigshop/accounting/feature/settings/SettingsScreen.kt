@@ -840,6 +840,19 @@ fun SettingsScreen(
                     EditableRow(label = "مهلة السداد الافتراضية", value = if (SettingsStore.defaultPaymentDays == 0) "فوري" else "${SettingsStore.defaultPaymentDays} يوم") { showPaymentTermsDialog = true }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     EditableRow(label = "طرق الدفع", value = if (SettingsStore.customPaymentMethods.isEmpty()) "نقدي، تحويل، شيك" else SettingsStore.customPaymentMethods.joinToString("، ")) { showCustomPaymentMethodsDialog = true }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    NotificationRow(
+                        label = "إلزام فتح وردية قبل البيع",
+                        checked = SettingsStore.requireOpenShift,
+                        onCheckedChange = {
+                            SettingsStore.requireOpenShift = it
+                            scope.launch {
+                                prefsRepo.setRequireOpenShift(it)
+                                SettingsStore.syncToCloud()
+                                snackbarHostState.showSnackbar(if (it) "تم تفعيل إلزام الوردية قبل البيع" else "الوردية أصبحت اختيارية")
+                            }
+                        }
+                    )
                 }
             }
             } // end canEditData (Language, Notifications, Transactions)

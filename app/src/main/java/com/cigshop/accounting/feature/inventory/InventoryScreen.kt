@@ -310,9 +310,26 @@ fun InventoryScreen(modifier: Modifier = Modifier, autoOpenAdd: Boolean = false,
             },
             onImageRemove = { deleteOldImage(dialogImagePath); dialogImagePath = "" },
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, sku, mode, _, price, category, costPrice, offerEnabled, offerBuyQty, offerGetQty, _, extraBarcodes ->
-                InventoryStore.add(name, sku, mode, 0, price, category, costPrice, offerEnabled, offerBuyQty, offerGetQty, dialogImagePath, extraBarcodes)
-                AuditLogStore.log("إضافة", "منتج", name)
+            onConfirm = { form ->
+                InventoryStore.add(
+                    name = form.name,
+                    sku = form.sku,
+                    mode = form.unit,
+                    qty = 0,
+                    price = form.price,
+                    category = form.category,
+                    costPrice = form.costPrice,
+                    offerEnabled = form.offerEnabled,
+                    offerBuyQty = form.offerBuyQty,
+                    offerGetQty = form.offerGetQty,
+                    imagePath = dialogImagePath,
+                    extraBarcodes = form.extraBarcodes,
+                    packUnitName = form.packUnitName,
+                    packSize = form.packSize,
+                    packPrice = form.packPrice,
+                    packBarcode = form.packBarcode
+                )
+                AuditLogStore.log("إضافة", "منتج", form.name)
                 showAddDialog = false
             }
         )
@@ -334,6 +351,10 @@ fun InventoryScreen(modifier: Modifier = Modifier, autoOpenAdd: Boolean = false,
             initialOfferGetQty = if (p.offerGetQty > 0) p.offerGetQty.toString() else "",
             initialImagePath = p.imagePath ?: "",
             initialExtraBarcodes = p.extraBarcodes,
+            initialPackUnitName = p.safePackUnitName,
+            initialPackSize = if (p.safePackSize > 1) p.safePackSize.toString() else "",
+            initialPackPrice = if (p.safePackPrice > BigDecimal.ZERO) p.safePackPrice.toPlainString() else "",
+            initialPackBarcode = p.safePackBarcode,
             editingProductId = p.id,
             imagePath = dialogImagePath,
             onImageGallery = { galleryLauncher.launch("image/*") },
@@ -348,8 +369,26 @@ fun InventoryScreen(modifier: Modifier = Modifier, autoOpenAdd: Boolean = false,
             onImageRemove = { deleteOldImage(dialogImagePath); dialogImagePath = "" },
             showQty = false,
             onDismiss = { editingProduct = null },
-            onConfirm = { name, sku, mode, _, price, category, costPrice, offerEnabled, offerBuyQty, offerGetQty, _, extraBarcodes ->
-                InventoryStore.update(p.id, name, sku, mode, p.stock, price, category, costPrice, offerEnabled, offerBuyQty, offerGetQty, dialogImagePath, extraBarcodes)
+            onConfirm = { form ->
+                InventoryStore.update(
+                    id = p.id,
+                    name = form.name,
+                    sku = form.sku,
+                    mode = form.unit,
+                    qty = p.stock,
+                    price = form.price,
+                    category = form.category,
+                    costPrice = form.costPrice,
+                    offerEnabled = form.offerEnabled,
+                    offerBuyQty = form.offerBuyQty,
+                    offerGetQty = form.offerGetQty,
+                    imagePath = dialogImagePath,
+                    extraBarcodes = form.extraBarcodes,
+                    packUnitName = form.packUnitName,
+                    packSize = form.packSize,
+                    packPrice = form.packPrice,
+                    packBarcode = form.packBarcode
+                )
                 editingProduct = null
             }
         )
@@ -454,12 +493,21 @@ private fun ProductRow(
                     val weightUnits = listOf("جرام", "كيلو", "وزن")
                     val stockIcon = if (product.mode in weightUnits) "⚖️" else "📦"
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val stockDisplay = if (product.mode == "كيلو") formatKiloStock(product.stock) else "${product.stock} ${product.stockUnit}"
+                        val stockDisplay = com.cigshop.accounting.core.data.UnitConversionHelper.formatStockWithBulk(
+                            product.stock, product.mode, product.safePackUnitName, product.safePackSize
+                        )
                         Text(
                             "$stockIcon $stockDisplay",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (product.hasBulkUnit) {
+                            Text(
+                                "${product.safePackUnitName}: ${MoneyFormatter.format(product.effectivePackPrice)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         if (product.safeCostPrice > BigDecimal.ZERO) {
                             val margin = product.price - product.safeCostPrice
                             Text(
@@ -626,10 +674,13 @@ private fun ProductGridCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (product.mode == "كيلو") formatKiloStock(product.stock)
-                    else "${product.stock} ${product.stockUnit}",
+                    com.cigshop.accounting.core.data.UnitConversionHelper.formatStockWithBulk(
+                        product.stock, product.mode, product.safePackUnitName, product.safePackSize
+                    ),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
@@ -675,6 +726,25 @@ private fun deleteOldImage(oldPath: String) {
     }
 }
 
+internal data class ProductFormData(
+    val name: String,
+    val sku: String,
+    val unit: String,
+    val qty: Int,
+    val price: BigDecimal,
+    val category: String,
+    val costPrice: BigDecimal,
+    val offerEnabled: Boolean,
+    val offerBuyQty: Int,
+    val offerGetQty: Int,
+    val imagePath: String,
+    val extraBarcodes: List<String>,
+    val packUnitName: String = "",
+    val packSize: Int = 1,
+    val packPrice: BigDecimal = BigDecimal.ZERO,
+    val packBarcode: String = ""
+)
+
 @Composable
 internal fun ProductFormDialog(
     title: String,
@@ -690,6 +760,10 @@ internal fun ProductFormDialog(
     initialOfferBuyQty: String = "",
     initialOfferGetQty: String = "",
     initialExtraBarcodes: List<String> = emptyList(),
+    initialPackUnitName: String = "",
+    initialPackSize: String = "",
+    initialPackPrice: String = "",
+    initialPackBarcode: String = "",
     editingProductId: String? = null,
     initialImagePath: String = "",
     imagePath: String = "",
@@ -698,7 +772,7 @@ internal fun ProductFormDialog(
     onImageRemove: () -> Unit = {},
     showQty: Boolean = true,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, sku: String, unit: String, qty: Int, price: BigDecimal, category: String, costPrice: BigDecimal, offerEnabled: Boolean, offerBuyQty: Int, offerGetQty: Int, imagePath: String, extraBarcodes: List<String>) -> Unit
+    onConfirm: (ProductFormData) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var sku by remember { mutableStateOf(initialSku) }
@@ -710,6 +784,13 @@ internal fun ProductFormDialog(
     var offerEnabled by remember { mutableStateOf(initialOfferEnabled) }
     var offerBuyQtyStr by remember { mutableStateOf(initialOfferBuyQty) }
     var offerGetQtyStr by remember { mutableStateOf(initialOfferGetQty) }
+    var bulkEnabled by remember { mutableStateOf(initialPackUnitName.isNotBlank() && (initialPackSize.toIntOrNull() ?: 1) > 1) }
+    var packUnitName by remember { mutableStateOf(initialPackUnitName.ifBlank { "كروز" }) }
+    var packSizeStr by remember { mutableStateOf(initialPackSize.ifBlank { "10" }) }
+    var packPriceStr by remember { mutableStateOf(initialPackPrice) }
+    var packBarcode by remember { mutableStateOf(initialPackBarcode) }
+    var showPackBarcodeScanner by remember { mutableStateOf(false) }
+    var packBarcodeConflictMsg by remember { mutableStateOf("") }
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var showBarcodeDisabledMsg by remember { mutableStateOf(false) }
     val extraBarcodesList = remember { mutableStateListOf<String>().apply { addAll(initialExtraBarcodes.take(2)) } }
@@ -947,6 +1028,104 @@ internal fun ProductFormDialog(
                         color = marginColor
                     )
                 }
+                // Bulk / Carton unit section
+                if (selectedUnit != "كيلو") {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("📦 وحدة جملة (كروز / كرتونة)", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = bulkEnabled, onCheckedChange = { bulkEnabled = it })
+                    }
+                    if (bulkEnabled) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("كروز", "كرتون", "باكيت").forEach { preset ->
+                                FilterChip(
+                                    selected = packUnitName == preset,
+                                    onClick = { packUnitName = preset },
+                                    label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = packUnitName,
+                                onValueChange = { packUnitName = it },
+                                label = { Text("اسم وحدة الجملة", fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = packSizeStr,
+                                onValueChange = { packSizeStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("عدد ال$selectedUnit بالداخل", fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            )
+                        }
+                        val autoPackSize = (packSizeStr.toIntOrNull() ?: 1).coerceAtLeast(1)
+                        val autoPackPricePreview = salePrice.multiply(BigDecimal(autoPackSize))
+                        OutlinedTextField(
+                            value = packPriceStr,
+                            onValueChange = { packPriceStr = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = {
+                                Text(
+                                    "سعر بيع ال$packUnitName (اختياري — تلقائي: ${MoneyFormatter.format(autoPackPricePreview)})",
+                                    fontSize = 10.sp
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = packBarcode,
+                                onValueChange = { newVal ->
+                                    packBarcode = newVal
+                                    packBarcodeConflictMsg = if (newVal.isNotBlank()) {
+                                        val c = InventoryStore.isBarcodeUsed(newVal, editingProductId)
+                                        if (c != null) "⚠️ باركود الجملة مستخدم في: ${c.name}" else ""
+                                    } else ""
+                                },
+                                label = { Text("باركود ال$packUnitName (اختياري)", fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                isError = packBarcodeConflictMsg.isNotEmpty()
+                            )
+                            if (!FeatureFlagManager.isHidden("barcode_scanner")) {
+                                IconButton(
+                                    onClick = {
+                                        if (FeatureFlagManager.isEnabled("barcode_scanner")) showPackBarcodeScanner = true
+                                        else showBarcodeDisabledMsg = true
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) { Text("📷") }
+                            }
+                        }
+                        if (packBarcodeConflictMsg.isNotEmpty()) {
+                            Text(packBarcodeConflictMsg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (showPackBarcodeScanner && FeatureFlagManager.isEnabled("barcode_scanner")) {
+                            com.cigshop.accounting.ui.barcode.BarcodeScannerDialog(
+                                onResult = { scanned ->
+                                    val c = InventoryStore.isBarcodeUsed(scanned, editingProductId)
+                                    if (c != null) packBarcodeConflictMsg = "⚠️ باركود الجملة مستخدم في: ${c.name}"
+                                    else {
+                                        packBarcode = scanned
+                                        packBarcodeConflictMsg = ""
+                                    }
+                                    showPackBarcodeScanner = false
+                                },
+                                onDismiss = { showPackBarcodeScanner = false }
+                            )
+                        }
+                    }
+                }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -984,12 +1163,11 @@ internal fun ProductFormDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
-                        // Profit/loss warning
-                        val salePrice = try { BigDecimal(price) } catch (_: Exception) { BigDecimal.ZERO }
-                        val costP = try { BigDecimal(costPriceStr) } catch (_: Exception) { BigDecimal.ZERO }
-                        if (costP > BigDecimal.ZERO && salePrice > BigDecimal.ZERO) {
-                            val totalCost = costP * BigDecimal(buyQ + getQ)
-                            val revenue = salePrice * BigDecimal(buyQ)
+                        val sp = try { BigDecimal(price) } catch (_: Exception) { BigDecimal.ZERO }
+                        val cp = try { BigDecimal(costPriceStr) } catch (_: Exception) { BigDecimal.ZERO }
+                        if (cp > BigDecimal.ZERO && sp > BigDecimal.ZERO) {
+                            val totalCost = cp * BigDecimal(buyQ + getQ)
+                            val revenue = sp * BigDecimal(buyQ)
                             val profitLoss = revenue - totalCost
                             val plColor = if (profitLoss >= BigDecimal.ZERO) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
                             val plIcon = if (profitLoss >= BigDecimal.ZERO) "✅" else "⚠️"
@@ -1012,7 +1190,31 @@ internal fun ProductFormDialog(
                     val buyQ = offerBuyQtyStr.toIntOrNull() ?: 0
                     val getQ = offerGetQtyStr.toIntOrNull() ?: 0
                     val validOffer = offerEnabled && buyQ > 0 && getQ > 0
-                    if (name.isNotBlank() && p > BigDecimal.ZERO && cp > BigDecimal.ZERO) onConfirm(name, sku, selectedUnit, q, p, selectedCategory, cp, validOffer, buyQ, getQ, imagePath, extraBarcodesList.filter { it.isNotBlank() })
+                    val validBulk = bulkEnabled && selectedUnit != "كيلو" && packUnitName.isNotBlank() && (packSizeStr.toIntOrNull() ?: 1) > 1
+                    val pSize = if (validBulk) (packSizeStr.toIntOrNull() ?: 1) else 1
+                    val pPrice = if (validBulk) try { BigDecimal(packPriceStr) } catch (_: Exception) { BigDecimal.ZERO } else BigDecimal.ZERO
+                    if (name.isNotBlank() && p > BigDecimal.ZERO && cp > BigDecimal.ZERO) {
+                        onConfirm(
+                            ProductFormData(
+                                name = name,
+                                sku = sku,
+                                unit = selectedUnit,
+                                qty = q,
+                                price = p,
+                                category = selectedCategory,
+                                costPrice = cp,
+                                offerEnabled = validOffer,
+                                offerBuyQty = buyQ,
+                                offerGetQty = getQ,
+                                imagePath = imagePath,
+                                extraBarcodes = extraBarcodesList.filter { it.isNotBlank() },
+                                packUnitName = if (validBulk) packUnitName.trim() else "",
+                                packSize = pSize,
+                                packPrice = pPrice,
+                                packBarcode = if (validBulk) packBarcode.trim() else ""
+                            )
+                        )
+                    }
                 },
                 enabled = name.isNotBlank() && price.isNotBlank() && costPriceStr.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)

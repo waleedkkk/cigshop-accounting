@@ -198,6 +198,33 @@ interface AuditLogDao {
 }
 
 @Dao
+interface ShiftDao {
+    @Query("SELECT * FROM shifts WHERE deletedAt IS NULL ORDER BY openedAt DESC")
+    fun getActiveAll(): List<ShiftEntity>
+
+    @Query("SELECT * FROM shifts")
+    fun getAllIncludingDeleted(): List<ShiftEntity>
+
+    @Query("SELECT * FROM shifts WHERE id = :id LIMIT 1")
+    fun getById(id: String): ShiftEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsert(entity: ShiftEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsertAll(entities: List<ShiftEntity>)
+
+    @Query("UPDATE shifts SET deletedAt = :deletedAt, updatedAt = :updatedAt WHERE id = :id")
+    fun softDelete(id: String, deletedAt: Long, updatedAt: Long)
+
+    @Query("SELECT COUNT(*) FROM shifts")
+    fun countAll(): Int
+
+    @Query("DELETE FROM shifts")
+    fun deleteAll()
+}
+
+@Dao
 interface SyncOutboxDao {
     @Query("SELECT * FROM sync_outbox ORDER BY createdAt ASC")
     fun getAll(): List<SyncOutboxEntity>

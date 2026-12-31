@@ -88,6 +88,7 @@ object LocalDatabaseManager {
                 currentDb.paymentDao().deleteAll()
                 currentDb.deliveryDao().deleteAll()
                 currentDb.auditLogDao().deleteAll()
+                currentDb.shiftDao().deleteAll()
                 currentDb.syncOutboxDao().deleteAll()
                 currentDb.syncMetadataDao().deleteAll()
             }

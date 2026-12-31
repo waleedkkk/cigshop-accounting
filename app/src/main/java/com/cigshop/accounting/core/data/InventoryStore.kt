@@ -30,14 +30,28 @@ data class ProductItem(
     val imagePath: String = "",   // local file path
     val imageUrl: String = "",    // Supabase Storage public URL
     val extraBarcodes: List<String> = emptyList(),  // up to 2 additional barcodes
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val packUnitName: String = "",
+    val packSize: Int = 1,
+    val packPrice: BigDecimal? = BigDecimal.ZERO,
+    val packBarcode: String = ""
 ) {
     val safeCostPrice: BigDecimal get() = costPrice ?: BigDecimal.ZERO
     val safeCategory: String get() = category ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safePackUnitName: String get() = packUnitName ?: ""
+    @Suppress("USELESS_ELVIS")
+    val safePackBarcode: String get() = packBarcode ?: ""
+    val safePackSize: Int get() = if (packSize > 0) packSize else 1
+    val safePackPrice: BigDecimal get() = packPrice ?: BigDecimal.ZERO
+    val hasBulkUnit: Boolean get() = safePackUnitName.isNotBlank() && safePackSize > 1
+    val effectivePackPrice: BigDecimal
+        get() = UnitConversionHelper.effectivePackPrice(price, safePackSize, packPrice)
     val offerDescription: String get() = if (offerEnabled && offerBuyQty > 0 && offerGetQty > 0)
         "اشتر $offerBuyQty واحصل على $offerGetQty مجاناً" else ""
     val allBarcodes: List<String> get() = buildList {
         if (sku.isNotBlank()) add(sku)
+        if (safePackBarcode.isNotBlank()) add(safePackBarcode)
         addAll(extraBarcodes.filter { it.isNotBlank() })
     }
 }
@@ -159,12 +173,24 @@ object InventoryStore {
 
     val products = mutableStateListOf<ProductItem>()
 
-    fun findByBarcode(barcode: String): ProductItem? {
+    fun findByBarcode(barcode: String): ProductItem? = findByBarcodeWithUnit(barcode)?.first
+
+    /**
+     * Resolves a barcode to (ProductItem, isBulkBarcode).
+     * Checks packBarcode first so scanning a carton barcode adds a carton automatically.
+     */
+    fun findByBarcodeWithUnit(barcode: String): Pair<ProductItem, Boolean>? {
         val normalized = barcode.trim().trimStart('0')
         if (normalized.isBlank()) return null
-        return products.find { p ->
-            p.allBarcodes.any { it.trim().trimStart('0') == normalized }
-        }
+        products.find { p ->
+            p.hasBulkUnit && p.safePackBarcode.trim().trimStart('0') == normalized
+        }?.let { return it to true }
+        products.find { p ->
+            val skuMatch = p.sku.isNotBlank() && p.sku.trim().trimStart('0') == normalized
+            val extraMatch = p.extraBarcodes.any { it.isNotBlank() && it.trim().trimStart('0') == normalized }
+            skuMatch || extraMatch
+        }?.let { return it to false }
+        return null
     }
 
     fun isBarcodeUsed(barcode: String, excludeProductId: String? = null): ProductItem? {
@@ -176,7 +202,26 @@ object InventoryStore {
         }
     }
 
-    fun add(name: String, sku: String, mode: String, qty: Int, price: BigDecimal, category: String = "", costPrice: BigDecimal = BigDecimal.ZERO, offerEnabled: Boolean = false, offerBuyQty: Int = 0, offerGetQty: Int = 0, imagePath: String = "", extraBarcodes: List<String> = emptyList()): ProductItem {
+    fun add(
+        name: String,
+        sku: String,
+        mode: String,
+        qty: Int,
+        price: BigDecimal,
+        category: String = "",
+        costPrice: BigDecimal = BigDecimal.ZERO,
+        offerEnabled: Boolean = false,
+        offerBuyQty: Int = 0,
+        offerGetQty: Int = 0,
+        imagePath: String = "",
+        extraBarcodes: List<String> = emptyList(),
+        packUnitName: String = "",
+        packSize: Int = 1,
+        packPrice: BigDecimal = BigDecimal.ZERO,
+        packBarcode: String = ""
+    ): ProductItem {
+        val safePackName = packUnitName.trim()
+        val safePackSz = if (safePackName.isNotEmpty() && packSize > 1) packSize else 1
         val p = ProductItem(
             id = IdGenerator.newId(),
             name = name, sku = sku, mode = mode,
@@ -190,7 +235,11 @@ object InventoryStore {
             offerBuyQty = offerBuyQty,
             offerGetQty = offerGetQty,
             imagePath = imagePath,
-            extraBarcodes = extraBarcodes.filter { it.isNotBlank() }.take(2)
+            extraBarcodes = extraBarcodes.filter { it.isNotBlank() }.take(2),
+            packUnitName = if (safePackSz > 1) safePackName else "",
+            packSize = safePackSz,
+            packPrice = if (safePackSz > 1) packPrice else BigDecimal.ZERO,
+            packBarcode = if (safePackSz > 1) packBarcode.trim() else ""
         )
         products.add(p)
         persistSingle(p)
@@ -198,11 +247,33 @@ object InventoryStore {
         return p
     }
 
-    fun update(id: String, name: String, sku: String, mode: String, qty: Int, price: BigDecimal, category: String = "", costPrice: BigDecimal = BigDecimal.ZERO, offerEnabled: Boolean = false, offerBuyQty: Int = 0, offerGetQty: Int = 0, imagePath: String = "", extraBarcodes: List<String>? = null) {
+    fun update(
+        id: String,
+        name: String,
+        sku: String,
+        mode: String,
+        qty: Int,
+        price: BigDecimal,
+        category: String = "",
+        costPrice: BigDecimal = BigDecimal.ZERO,
+        offerEnabled: Boolean = false,
+        offerBuyQty: Int = 0,
+        offerGetQty: Int = 0,
+        imagePath: String = "",
+        extraBarcodes: List<String>? = null,
+        packUnitName: String? = null,
+        packSize: Int? = null,
+        packPrice: BigDecimal? = null,
+        packBarcode: String? = null
+    ) {
         val idx = products.indexOfFirst { it.id == id }
         if (idx >= 0) {
-            val oldName = products[idx].name
-            val updated = products[idx].copy(
+            val current = products[idx]
+            val oldName = current.name
+            val resolvedPackName = (packUnitName ?: current.safePackUnitName).trim()
+            val resolvedPackSz = packSize ?: current.safePackSize
+            val safePackSz = if (resolvedPackName.isNotEmpty() && resolvedPackSz > 1) resolvedPackSz else 1
+            val updated = current.copy(
                 name = name, sku = sku, mode = mode,
                 stock = qty, stockUnit = mode,
                 price = price, priceUnit = "/$mode",
@@ -214,7 +285,11 @@ object InventoryStore {
                 offerBuyQty = offerBuyQty,
                 offerGetQty = offerGetQty,
                 imagePath = imagePath,
-                extraBarcodes = (extraBarcodes ?: products[idx].extraBarcodes).filter { it.isNotBlank() }.take(2)
+                extraBarcodes = (extraBarcodes ?: current.extraBarcodes).filter { it.isNotBlank() }.take(2),
+                packUnitName = if (safePackSz > 1) resolvedPackName else "",
+                packSize = safePackSz,
+                packPrice = if (safePackSz > 1) (packPrice ?: current.safePackPrice) else BigDecimal.ZERO,
+                packBarcode = if (safePackSz > 1) (packBarcode ?: current.safePackBarcode).trim() else ""
             )
             products[idx] = updated
             persistSingle(updated)

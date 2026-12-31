@@ -93,4 +93,46 @@ class ReportsCalculatorTest {
         // Collection rate = 100 / 180 * 100 = 55.6%
         assertEquals(0, BigDecimal("55.6").compareTo(snap.collectionRate))
     }
+
+    @Test
+    fun `salesByEmployee groups sales by employee name and falls back to unspecified`() {
+        val txs = listOf(
+            TxItem(
+                id = "t1", date = "31/12/2026", party = "زبون", type = "بيع",
+                subtotal = BigDecimal("100.00"), total = BigDecimal("100.00"),
+                paid = BigDecimal("80.00"), due = BigDecimal("20.00"),
+                status = "PARTIAL", statusLabel = "جزئي",
+                createdByName = "خالد"
+            ),
+            TxItem(
+                id = "t2", date = "31/12/2026", party = "زبون", type = "بيع",
+                subtotal = BigDecimal("50.00"), total = BigDecimal("50.00"),
+                paid = BigDecimal("50.00"), due = BigDecimal.ZERO,
+                status = "FULL", statusLabel = "مسدد",
+                createdByName = "خالد"
+            ),
+            TxItem(
+                id = "t3", date = "31/12/2026", party = "زبون", type = "بيع",
+                subtotal = BigDecimal("40.00"), total = BigDecimal("40.00"),
+                paid = BigDecimal("40.00"), due = BigDecimal.ZERO,
+                status = "FULL", statusLabel = "مسدد",
+                createdByName = ""
+            )
+        )
+        val snap = ReportsCalculator.compute(
+            transactions = txs,
+            expenses = emptyList(),
+            products = emptyList(),
+            customers = emptyList(),
+            suppliers = emptyList()
+        )
+        assertEquals(2, snap.salesByEmployee.size)
+        assertEquals("خالد", snap.salesByEmployee[0].name)
+        assertEquals(2, snap.salesByEmployee[0].txCount)
+        assertEquals(0, BigDecimal("150.00").compareTo(snap.salesByEmployee[0].totalSales))
+        assertEquals(0, BigDecimal("130.00").compareTo(snap.salesByEmployee[0].collected))
+        assertEquals("غير محدد", snap.salesByEmployee[1].name)
+        assertEquals(1, snap.salesByEmployee[1].txCount)
+        assertEquals(0, BigDecimal("40.00").compareTo(snap.salesByEmployee[1].totalSales))
+    }
 }
