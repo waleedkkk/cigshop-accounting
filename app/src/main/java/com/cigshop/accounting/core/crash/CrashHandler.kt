@@ -75,13 +75,13 @@ object CrashHandler {
         Thread {
             val success = try {
                 val ownerPhone = try { CurrentUser.ownerPhone } catch (_: Exception) { "unknown" }
-                val escaped = report
-                    .replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                    .replace("\r", "")
-                    .replace("\t", "\\t")
-                val json = """{"owner_phone":"$ownerPhone","report":"$escaped","status":"new"}"""
+                val tenantUid = com.cigshop.accounting.core.auth.AuthSessionManager.tenantUid
+                val json = com.google.gson.JsonObject().apply {
+                    addProperty("owner_phone", ownerPhone)
+                    if (tenantUid.isNotBlank()) addProperty("owner_uid", tenantUid)
+                    addProperty("report", report)
+                    addProperty("status", "new")
+                }.toString()
                 SupabaseClient.insertRow("crash_reports", json)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send crash report: ${e.message}")

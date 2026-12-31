@@ -83,14 +83,29 @@ fun LoginScreen(
         )
         // Register screen — accessible from both FIRST_SETUP and HAS_USERS
         showRegister -> RegisterScreen(
-            onRegistered = { name, phone, password ->
-                // Clear any leftover data from previous user on this device
+            onRegistered = { name, phone, password, cloudResult ->
+                // Clear any leftover data from previous user on this device while preserving new session
+                val newSession = cloudResult?.session
                 CurrentUser.logout()
-                com.cigshop.accounting.core.persistence.StorePersistence.clearAllExceptUsers()
-                val newUser = UserAccountStore.add(name, phone, password, "سوبر أدمن", ownerPhone = phone)
+                if (newSession != null) {
+                    com.cigshop.accounting.core.auth.AuthSessionManager.saveSession(newSession)
+                }
+                val newUser = if (cloudResult?.user != null) {
+                    UserAccountStore.replaceFromCloud(cloudResult.shopUsers.ifEmpty { listOf(cloudResult.user) })
+                    cloudResult.user
+                } else {
+                    UserAccountStore.addLocalOnly(
+                        com.cigshop.accounting.core.auth.UserAccount(
+                            id = "1",
+                            name = name,
+                            phone = phone,
+                            password = UserAccountStore.hashPassword(password),
+                            role = "سوبر أدمن",
+                            ownerPhone = phone
+                        )
+                    )
+                }
                 CurrentUser.user = newUser
-                // رفع المستخدم الجديد إلى Supabase
-                com.cigshop.accounting.core.sync.SupabaseSyncService.upsertUserDirect(newUser)
                 onPinSet(phone)
                 // Show welcome message if available, otherwise navigate directly
                 val msg = com.cigshop.accounting.core.subscription.SubscriptionManager.welcomeMessage
@@ -339,115 +354,92 @@ private fun LoginFormScreen(
                         onClick = {
                             isLoading = true
                             scope.launch {
-                                var localUser = UserAccountStore.findByCredentials(phone.trim(), password)
-
-                                // إذا لم يوجد محلياً، نبحث في Supabase أولاً (جهاز جديد)
-                                if (localUser == null) {
-                                    val hasNet = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val trimmedPhone = phone.trim()
+                                val isConfigured = com.cigshop.accounting.core.sync.SupabaseClient.isConfigured()
+                                val hasInternet = if (isConfigured) {
+                                    withContext(kotlinx.coroutines.Dispatchers.IO) {
                                         com.cigshop.accounting.core.sync.SupabaseClient.isNetworkAvailable(context)
                                     }
-                                    if (hasNet) {
-                                        // جلب المستخدمين من Supabase بواسطة رقم الهاتف المُدخل كـ owner أو كمستخدم فرعي
-                                        val remoteAsOwner = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            com.cigshop.accounting.core.sync.SupabaseSyncService.fetchAllUsersBlocking(phone.trim())
-                                        }
-                                        val remoteAsSub = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            com.cigshop.accounting.core.sync.SupabaseSyncService.fetchUserByPhoneBlocking(phone.trim())
-                                        }
-                                        val allRemote = mutableListOf<com.cigshop.accounting.core.auth.UserAccount>()
-                                        if (!remoteAsOwner.isNullOrEmpty()) allRemote.addAll(remoteAsOwner)
-                                        if (remoteAsSub != null && allRemote.none { it.phone == remoteAsSub.phone }) allRemote.add(remoteAsSub)
+                                } else false
 
-                                        if (allRemote.isNotEmpty()) {
-                                            val valid = allRemote.filter { (it.phone ?: "").isNotBlank() }
-                                            valid.forEach { u ->
-                                                if (UserAccountStore.users.none { it.phone == u.phone }) {
-                                                    UserAccountStore.users.add(u)
-                                                }
-                                            }
-                                            UserAccountStore.persist()
-                                            localUser = UserAccountStore.findByCredentials(phone.trim(), password)
-                                        }
-                                    }
-                                }
-
-                                if (localUser == null) {
-                                    error = "رقم الهاتف أو كلمة المرور غير صحيحة"
-                                    isLoading = false
-                                    return@launch
-                                }
-
-                                val ownerPhone = (localUser!!.ownerPhone ?: "").ifBlank { localUser!!.phone ?: "" }
-                                val hasInternet = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    com.cigshop.accounting.core.sync.SupabaseClient.isNetworkAvailable(context)
-                                }
                                 val lastVerified = prefsRepo.getLastVerifiedAt()
                                 val daysSinceVerified = (System.currentTimeMillis() - lastVerified) / (1000 * 60 * 60 * 24)
                                 val GRACE_DAYS = 30L
 
-                                if (hasInternet) {
-                                    val remoteUsers = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        com.cigshop.accounting.core.sync.SupabaseSyncService.fetchAllUsersBlocking(ownerPhone)
+                                if (isConfigured && hasInternet) {
+                                    val res = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.cigshop.accounting.core.auth.AuthSessionManager.loginBlocking(trimmedPhone, password)
                                     }
-                                    when {
-                                        remoteUsers != null && remoteUsers.isNotEmpty() -> {
-                                            val stillExists = remoteUsers.any { (it.phone ?: "") == phone.trim() }
-                                            if (!stillExists) {
-                                                UserAccountStore.remove(localUser!!.id)
-                                                prefsRepo.clearRememberedPhone()
-                                                prefsRepo.clearRememberedPassword()
-                                                error = "تم حذف هذا الحساب. تواصل مع المسؤول."
-                                                isLoading = false
-                                                return@launch
+                                    if (res.ok && res.user != null) {
+                                        val authenticatedUser = if (res.user.password.startsWith("v3:")) {
+                                            res.user
+                                        } else {
+                                            res.user.copy(password = UserAccountStore.hashPassword(password))
+                                        }
+                                        val mergedUsers = res.shopUsers.ifEmpty { listOf(authenticatedUser) }.map { u ->
+                                            if (u.phone == authenticatedUser.phone) authenticatedUser else u
+                                        }
+                                        UserAccountStore.replaceFromCloud(mergedUsers)
+
+                                        val ownerPhone = authenticatedUser.ownerPhone.ifBlank { authenticatedUser.phone }
+                                        prefsRepo.setLastVerifiedAt(System.currentTimeMillis())
+                                        SubscriptionManager.fetchFromCloud(ownerPhone)
+                                        SubscriptionManager.fetchPlatformLimits()
+                                        com.cigshop.accounting.core.subscription.FeatureFlagManager.fetchFlags()
+
+                                        if (rememberMe) {
+                                            prefsRepo.setRememberedPhone(trimmedPhone)
+                                            prefsRepo.setRememberedPassword(password)
+                                        } else {
+                                            prefsRepo.clearRememberedPhone()
+                                            prefsRepo.clearRememberedPassword()
+                                        }
+
+                                        CurrentUser.user = authenticatedUser
+                                        onAuthenticated()
+                                        return@launch
+                                    } else if (!res.isNetworkError) {
+                                        if (res.statusCode == 403) {
+                                            UserAccountStore.users.firstOrNull { it.phone == trimmedPhone }?.let {
+                                                UserAccountStore.removeLocalOnly(it.id)
                                             }
-                                            val valid = remoteUsers.filter { (it.phone ?: "").isNotBlank() }
-                                            UserAccountStore.users.clear()
-                                            UserAccountStore.users.addAll(valid)
-                                            UserAccountStore.persist()
-                                            prefsRepo.setLastVerifiedAt(System.currentTimeMillis())
-                                            SubscriptionManager.fetchFromCloud(ownerPhone)
+                                            prefsRepo.clearRememberedPhone()
+                                            prefsRepo.clearRememberedPassword()
                                         }
-                                        remoteUsers != null && remoteUsers.isEmpty() -> {
-                                            prefsRepo.setLastVerifiedAt(System.currentTimeMillis())
-                                            SubscriptionManager.fetchFromCloud(ownerPhone)
-                                        }
-                                        lastVerified == 0L -> {
-                                            prefsRepo.setLastVerifiedAt(System.currentTimeMillis())
-                                            SubscriptionManager.fetchFromCloud(ownerPhone)
-                                        }
-                                        daysSinceVerified > GRACE_DAYS -> {
-                                            error = "تعذر التحقق من الحساب. يرجى الاتصال بالإنترنت."
-                                            isLoading = false
-                                            return@launch
-                                        }
-                                        else -> {
-                                            SubscriptionManager.fetchFromCloud(ownerPhone)
-                                        }
-                                    }
-                                } else {
-                                    if (lastVerified == 0L || daysSinceVerified > GRACE_DAYS) {
-                                        error = "يرجى الاتصال بالإنترنت لتسجيل الدخول لأول مرة أو تجديد الجلسة."
+                                        error = res.errorMessage.ifBlank { "رقم الهاتف أو كلمة المرور غير صحيحة" }
                                         isLoading = false
                                         return@launch
                                     }
+                                    // If network error despite connectivity flag, fall through to offline check within grace period
+                                }
+
+                                // Offline fallback (or unconfigured offline-only build)
+                                val localUser = UserAccountStore.findByCredentials(trimmedPhone, password)
+                                if (localUser == null) {
+                                    error = if (isConfigured && !hasInternet) {
+                                        "تعذر التحقق دون إنترنت — تحقق من رقم الهاتف وكلمة المرور أو اتصل بالإنترنت"
+                                    } else {
+                                        "رقم الهاتف أو كلمة المرور غير صحيحة"
+                                    }
+                                    isLoading = false
+                                    return@launch
+                                }
+                                if (isConfigured && (lastVerified == 0L || daysSinceVerified > GRACE_DAYS)) {
+                                    error = "يرجى الاتصال بالإنترنت لتسجيل الدخول لأول مرة أو تجديد الجلسة."
+                                    isLoading = false
+                                    return@launch
                                 }
 
                                 if (rememberMe) {
-                                    prefsRepo.setRememberedPhone(phone.trim())
+                                    prefsRepo.setRememberedPhone(trimmedPhone)
                                     prefsRepo.setRememberedPassword(password)
                                 } else {
                                     prefsRepo.clearRememberedPhone()
                                     prefsRepo.clearRememberedPassword()
                                 }
 
-                                val finalUser = UserAccountStore.findByCredentials(phone.trim(), password)
-                                if (finalUser != null) {
-                                    CurrentUser.user = finalUser
-                                    onAuthenticated()
-                                } else {
-                                    error = "رقم الهاتف أو كلمة المرور غير صحيحة"
-                                    isLoading = false
-                                }
+                                CurrentUser.user = localUser
+                                onAuthenticated()
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -609,7 +601,7 @@ private fun WelcomeScreen(
 
 @Composable
 private fun RegisterScreen(
-    onRegistered: (name: String, phone: String, password: String) -> Unit,
+    onRegistered: (name: String, phone: String, password: String, cloudResult: com.cigshop.accounting.core.auth.AuthResult?) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -753,18 +745,36 @@ private fun RegisterScreen(
                                 else -> {
                                     isLoading = true
                                     scope.launch {
-                                        if (!com.cigshop.accounting.core.sync.SupabaseClient.isNetworkAvailable(context)) {
-                                            error = "يجب الاتصال بالإنترنت لإنشاء حساب جديد"
-                                            isLoading = false
-                                            return@launch
+                                        val trimmedName = name.trim()
+                                        val trimmedPhone = phone.trim()
+                                        val isConfigured = com.cigshop.accounting.core.sync.SupabaseClient.isConfigured()
+                                        if (isConfigured) {
+                                            if (!com.cigshop.accounting.core.sync.SupabaseClient.isNetworkAvailable(context)) {
+                                                error = "يجب الاتصال بالإنترنت لإنشاء حساب جديد"
+                                                isLoading = false
+                                                return@launch
+                                            }
+                                            val res = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                com.cigshop.accounting.core.auth.AuthSessionManager.registerShopBlocking(
+                                                    trimmedName,
+                                                    trimmedPhone,
+                                                    password
+                                                )
+                                            }
+                                            if (!res.ok) {
+                                                error = res.errorMessage.ifBlank { "فشل إنشاء الحساب — تحقق من الاتصال بالإنترنت" }
+                                                isLoading = false
+                                                return@launch
+                                            }
+                                            UserPreferencesRepository(context).setLastVerifiedAt(System.currentTimeMillis())
+                                            SubscriptionManager.fetchFromCloud(trimmedPhone)
+                                            SubscriptionManager.fetchPlatformLimits()
+                                            com.cigshop.accounting.core.subscription.FeatureFlagManager.fetchFlags()
+                                            onRegistered(trimmedName, trimmedPhone, password, res)
+                                        } else {
+                                            SubscriptionManager.setFreeLocally(trimmedPhone, trimmedName)
+                                            onRegistered(trimmedName, trimmedPhone, password, null)
                                         }
-                                        val subOk = SubscriptionManager.createFreeSubscription(phone.trim(), name.trim())
-                                        if (!SubscriptionManager.isCloudSynced) {
-                                            error = "فشل إنشاء الاشتراك — تحقق من الاتصال بالإنترنت"
-                                            isLoading = false
-                                            return@launch
-                                        }
-                                        onRegistered(name.trim(), phone.trim(), password)
                                     }
                                 }
                             }

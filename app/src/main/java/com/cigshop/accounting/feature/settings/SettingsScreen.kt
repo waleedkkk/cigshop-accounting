@@ -36,13 +36,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.selection.SelectionContainer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import com.cigshop.accounting.core.auth.AuthSessionManager
 import com.cigshop.accounting.core.auth.CurrentUser
 import com.cigshop.accounting.core.auth.UserAccount
 import com.cigshop.accounting.core.auth.UserAccountStore
@@ -938,11 +941,31 @@ fun SettingsScreen(
             title = "تعديل الاسم",
             currentValue = CurrentUser.user?.name ?: SettingsStore.userName,
             onDismiss = { showEditNameDialog = false },
-            onConfirm = {
+            onConfirm = { newName ->
+                val trimmedName = newName.trim()
                 val u = CurrentUser.user
-                if (u != null) UserAccountStore.update(u.id, it, u.phone, u.password, u.role)
-                else SettingsStore.userName = it
                 showEditNameDialog = false
+                if (u != null) {
+                    if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                AuthSessionManager.updateStaffBlocking(u.id, trimmedName, u.phone, u.password, u.role)
+                            }
+                            if (res.ok) {
+                                val updated = UserAccountStore.updateLocalOnly(res.user ?: u.copy(name = trimmedName))
+                                CurrentUser.user = updated
+                                snackbarHostState.showSnackbar("تم تحديث الاسم")
+                            } else {
+                                snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل تحديث الاسم" })
+                            }
+                        }
+                    } else {
+                        UserAccountStore.update(u.id, trimmedName, u.phone, u.password, u.role)
+                        CurrentUser.user = UserAccountStore.users.firstOrNull { acc -> acc.id == u.id } ?: u.copy(name = trimmedName)
+                    }
+                } else {
+                    SettingsStore.userName = trimmedName
+                }
             }
         )
     }
@@ -954,12 +977,37 @@ fun SettingsScreen(
                 val u = CurrentUser.user
                 if (u == null) {
                     changePasswordError = "لا يوجد مستخدم مسجّل دخوله"
-                } else if (UserAccountStore.findByCredentials(u.phone, oldPwd) == null) {
-                    changePasswordError = "كلمة المرور الحالية غير صحيحة"
+                } else if (oldPwd.isBlank()) {
+                    changePasswordError = "أدخل كلمة المرور الحالية"
                 } else if (newPwd.length < 6) {
                     changePasswordError = "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل"
+                } else if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            AuthSessionManager.changeOwnPasswordBlocking(oldPwd, newPwd)
+                        }
+                        if (!res.ok) {
+                            changePasswordError = res.errorMessage.ifBlank { "فشل تغيير كلمة المرور" }
+                        } else {
+                            val updated = UserAccountStore.updateLocalOnly(
+                                res.user ?: u.copy(password = UserAccountStore.hashPassword(newPwd))
+                            )
+                            CurrentUser.user = updated
+                            val savedPhone = prefsRepo.rememberedPhone.first()
+                            if (savedPhone.isNotBlank()) {
+                                prefsRepo.setRememberedPassword(newPwd)
+                            }
+                            showChangePasswordDialog = false
+                            changePasswordError = ""
+                            snackbarHostState.showSnackbar("تم تغيير كلمة المرور بنجاح")
+                        }
+                    }
+                } else if (UserAccountStore.findByCredentials(u.phone, oldPwd) == null) {
+                    changePasswordError = "كلمة المرور الحالية غير صحيحة"
                 } else {
                     UserAccountStore.update(u.id, u.name, u.phone, newPwd, u.role)
+                    CurrentUser.user = UserAccountStore.users.firstOrNull { acc -> acc.id == u.id }
+                        ?: u.copy(password = UserAccountStore.hashPassword(newPwd))
                     // Update remembered password if "remember me" is active
                     scope.launch {
                         val savedPhone = prefsRepo.rememberedPhone.first()
@@ -1083,9 +1131,30 @@ fun SettingsScreen(
         AddUserDialog(
             onDismiss = { showAddUserDialog = false },
             onConfirm = { name, phone, password, role ->
-                UserAccountStore.add(name, phone, password, role)
-                AuditLogStore.log("إضافة", "مستخدم", "$name ($role)")
                 showAddUserDialog = false
+                if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            AuthSessionManager.addStaffBlocking(
+                                UserAccountStore.nextLocalId(),
+                                name,
+                                phone,
+                                password,
+                                role
+                            )
+                        }
+                        if (res.ok && res.user != null) {
+                            UserAccountStore.addLocalOnly(res.user)
+                            AuditLogStore.log("إضافة", "مستخدم", "$name ($role)")
+                            snackbarHostState.showSnackbar("تم إضافة الموظف بنجاح")
+                        } else {
+                            snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل إضافة الموظف" })
+                        }
+                    }
+                } else {
+                    UserAccountStore.add(name, phone, password, role)
+                    AuditLogStore.log("إضافة", "مستخدم", "$name ($role)")
+                }
             }
         )
     }
@@ -1098,7 +1167,28 @@ fun SettingsScreen(
             confirmText = "حذف",
             isDestructive = true,
             onDismiss = { showDeleteUserDialog = false; userToDelete = null },
-            onConfirm = { UserAccountStore.remove(user.id); AuditLogStore.log("حذف", "مستخدم", user.name); showDeleteUserDialog = false; userToDelete = null }
+            onConfirm = {
+                val targetUser = user
+                showDeleteUserDialog = false
+                userToDelete = null
+                if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            AuthSessionManager.deleteStaffBlocking(targetUser.id)
+                        }
+                        if (res.ok) {
+                            UserAccountStore.removeLocalOnly(targetUser.id)
+                            AuditLogStore.log("حذف", "مستخدم", targetUser.name)
+                            snackbarHostState.showSnackbar("تم حذف المستخدم")
+                        } else {
+                            snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل حذف المستخدم" })
+                        }
+                    }
+                } else {
+                    UserAccountStore.remove(targetUser.id)
+                    AuditLogStore.log("حذف", "مستخدم", targetUser.name)
+                }
+            }
         )
     }
 
@@ -1107,9 +1197,25 @@ fun SettingsScreen(
             user = editUser,
             onDismiss = { userToEdit = null },
             onSave = { name, phone, password, role ->
-                UserAccountStore.update(editUser.id, name, phone, password, role)
-                AuditLogStore.log("تعديل", "مستخدم", "$name ($role)")
+                val targetUser = editUser
                 userToEdit = null
+                if (SupabaseClient.isConfigured() && AuthSessionManager.isLoggedIn) {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            AuthSessionManager.updateStaffBlocking(targetUser.id, name, phone, password, role)
+                        }
+                        if (res.ok) {
+                            UserAccountStore.updateLocalOnly(res.user ?: targetUser.copy(name = name, phone = phone, role = role))
+                            AuditLogStore.log("تعديل", "مستخدم", "$name ($role)")
+                            snackbarHostState.showSnackbar("تم تحديث بيانات الموظف")
+                        } else {
+                            snackbarHostState.showSnackbar(res.errorMessage.ifBlank { "فشل تعديل المستخدم" })
+                        }
+                    }
+                } else {
+                    UserAccountStore.update(targetUser.id, name, phone, password, role)
+                    AuditLogStore.log("تعديل", "مستخدم", "$name ($role)")
+                }
             }
         )
     }

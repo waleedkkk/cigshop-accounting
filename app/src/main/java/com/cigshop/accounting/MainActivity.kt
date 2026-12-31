@@ -65,10 +65,12 @@ class MainActivity : FragmentActivity() {
         // Load subscription cache
         com.cigshop.accounting.core.subscription.SubscriptionManager.loadFromCache()
 
-        // Fetch dynamic plan limits from platform_settings
+        // Fetch dynamic plan limits from platform_settings when signed in
         lifecycleScope.launch {
-            com.cigshop.accounting.core.subscription.SubscriptionManager.fetchPlatformLimits()
-            com.cigshop.accounting.core.subscription.FeatureFlagManager.fetchFlags()
+            if (com.cigshop.accounting.core.auth.AuthSessionManager.currentSession != null) {
+                com.cigshop.accounting.core.subscription.SubscriptionManager.fetchPlatformLimits()
+                com.cigshop.accounting.core.subscription.FeatureFlagManager.fetchFlags()
+            }
         }
 
         run {

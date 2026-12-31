@@ -108,7 +108,7 @@ object UserAccountStore {
     // Migrate old role names to new system
     private fun migrateRole(role: String?): String = when (role) {
         "مسؤول عام", "مسؤول", "أدمن", "admin" -> "سوبر أدمن"
-        "محاسب", "accountant" -> "مدير"
+        "محاسب", "accountant" -> "محاسب"
         "بائع", "seller", "كاشير" -> "بائع"
         "مشاهد", "viewer" -> "مشاهد"
         "سوبر أدمن", "مدير" -> role
@@ -141,7 +141,6 @@ object UserAccountStore {
                 users.addAll(validUsers)
                 // Persist if anything changed (role migration or null fixes)
                 if (validUsers.zip(saved).any { (n, o) -> n.role != o.role || n.ownerPhone != (o.ownerPhone ?: "") }) persist()
-                validUsers.forEach { SupabaseSyncService.upsertUser(it) }
                 return AuthStartState.HAS_USERS
             }
         }
@@ -181,8 +180,43 @@ object UserAccountStore {
         StorePersistence.save(STORE_KEY, users.toList())
     }
 
+    fun nextLocalId(): String =
+        (users.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0).plus(1).toString()
+
+    fun addLocalOnly(user: UserAccount): UserAccount {
+        val safeUser = user.safe()
+        users.removeAll { it.phone == safeUser.phone || (safeUser.id.isNotBlank() && it.id == safeUser.id) }
+        users.add(safeUser)
+        persist()
+        return safeUser
+    }
+
+    fun updateLocalOnly(user: UserAccount): UserAccount {
+        val safeUser = user.safe()
+        val idx = users.indexOfFirst { it.id == safeUser.id }
+        if (idx >= 0) {
+            users[idx] = safeUser
+        } else {
+            users.add(safeUser)
+        }
+        persist()
+        return safeUser
+    }
+
+    fun removeLocalOnly(id: String) {
+        users.removeAll { it.id == id }
+        persist()
+    }
+
+    fun replaceFromCloud(remoteUsers: List<UserAccount>) {
+        val valid = remoteUsers.map { it.safe() }.filter { it.phone.isNotBlank() }
+        users.clear()
+        users.addAll(valid)
+        persist()
+    }
+
     fun add(name: String, phone: String, password: String, role: String, ownerPhone: String = ""): UserAccount {
-        val id = (users.maxOfOrNull { it.id.toIntOrNull() ?: 0 } ?: 0).plus(1).toString()
+        val id = nextLocalId()
         val op = ownerPhone.ifBlank { CurrentUser.ownerPhone }
         val user = UserAccount(id, name, phone, hashPassword(password), role, op)
         users.add(user)

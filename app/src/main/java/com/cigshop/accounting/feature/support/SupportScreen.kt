@@ -183,6 +183,7 @@ fun SupportScreen(onBack: () -> Unit) {
                                     context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
                                 } catch (_: Exception) { "1.0.0" }
                                 val plan = SubscriptionManager.current.plan
+                                val tenantUid = com.cigshop.accounting.core.auth.AuthSessionManager.tenantUid
                                 val ticketJson = com.google.gson.JsonObject().apply {
                                     addProperty("user_phone", phone)
                                     addProperty("user_name", name)
@@ -193,6 +194,7 @@ fun SupportScreen(onBack: () -> Unit) {
                                     addProperty("os_version", osVersion)
                                     addProperty("app_version", appVersion)
                                     addProperty("subscription_plan", plan)
+                                    if (tenantUid.isNotBlank()) addProperty("owner_uid", tenantUid)
                                     addProperty("created_at", now)
                                     addProperty("updated_at", now)
                                 }.toString()
@@ -207,6 +209,7 @@ fun SupportScreen(onBack: () -> Unit) {
                                         addProperty("ticket_id", newTicketId)
                                         addProperty("sender", "user")
                                         addProperty("body", messageInput)
+                                        if (tenantUid.isNotBlank()) addProperty("owner_uid", tenantUid)
                                         addProperty("created_at", now)
                                     }.toString()
                                     SupabaseClient.insertRow("support_messages", msgJson)
@@ -294,8 +297,15 @@ fun SupportScreen(onBack: () -> Unit) {
                                             val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss+00:00", Locale.US)
                                             sdf.timeZone = TimeZone.getTimeZone("UTC")
                                             val now = sdf.format(Date())
-                                            SupabaseClient.upsertRow("support_tickets",
-                                                """{"id":$ticketId,"status":"مغلق","updated_at":"$now"}""")
+                                            val tenantUid = com.cigshop.accounting.core.auth.AuthSessionManager.tenantUid
+                                            val ticketPatch = com.google.gson.JsonObject().apply {
+                                                ticketId?.toLongOrNull()?.let { addProperty("id", it) } ?: addProperty("id", ticketId)
+                                                addProperty("user_phone", CurrentUser.ownerPhone)
+                                                if (tenantUid.isNotBlank()) addProperty("owner_uid", tenantUid)
+                                                addProperty("status", "مغلق")
+                                                addProperty("updated_at", now)
+                                            }.toString()
+                                            SupabaseClient.upsertRow("support_tickets", ticketPatch)
                                         }
                                         ticketStatus = "مغلق"
                                     }
@@ -389,17 +399,24 @@ fun SupportScreen(onBack: () -> Unit) {
                                         val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss+00:00", Locale.US)
                                         sdf.timeZone = TimeZone.getTimeZone("UTC")
                                         val now = sdf.format(Date())
+                                        val tenantUid = com.cigshop.accounting.core.auth.AuthSessionManager.tenantUid
                                         val msgJson = com.google.gson.JsonObject().apply {
                                             addProperty("ticket_id", ticketId)
                                             addProperty("sender", "user")
                                             addProperty("body", input)
+                                            if (tenantUid.isNotBlank()) addProperty("owner_uid", tenantUid)
                                             addProperty("created_at", now)
                                         }.toString()
                                         if (SupabaseClient.insertRow("support_messages", msgJson)) {
                                             val newMsg = SupportMessage("0", ticketId!!, "user", input, now)
                                             messages = messages + newMsg
-                                            SupabaseClient.upsertRow("support_tickets",
-                                                """{"id":$ticketId,"updated_at":"$now"}""")
+                                            val ticketPatch = com.google.gson.JsonObject().apply {
+                                                ticketId?.toLongOrNull()?.let { addProperty("id", it) } ?: addProperty("id", ticketId)
+                                                addProperty("user_phone", CurrentUser.ownerPhone)
+                                                if (tenantUid.isNotBlank()) addProperty("owner_uid", tenantUid)
+                                                addProperty("updated_at", now)
+                                            }.toString()
+                                            SupabaseClient.upsertRow("support_tickets", ticketPatch)
                                         }
                                     }
                                 }

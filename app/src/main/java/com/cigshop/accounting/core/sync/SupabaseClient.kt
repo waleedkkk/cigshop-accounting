@@ -2,6 +2,7 @@ package com.cigshop.accounting.core.sync
 
 import android.util.Log
 import com.cigshop.accounting.BuildConfig
+import com.cigshop.accounting.core.auth.AuthSessionManager
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.BufferedReader
@@ -31,9 +32,9 @@ object SupabaseClient {
 
     internal fun isConfigured(): Boolean = baseUrl.isNotBlank() && apiKey.isNotBlank()
 
-    private fun applyAuthHeaders(conn: HttpURLConnection) {
+    private fun applyAuthHeaders(conn: HttpURLConnection, useAuthToken: Boolean = true) {
         conn.setRequestProperty("apikey", apiKey)
-        val bearer = authToken?.takeIf { it.isNotBlank() } ?: apiKey
+        val bearer = if (useAuthToken) authToken?.takeIf { it.isNotBlank() } ?: apiKey else apiKey
         conn.setRequestProperty("Authorization", "Bearer $bearer")
     }
 
@@ -48,11 +49,82 @@ object SupabaseClient {
         URLEncoder.encode(value, "UTF-8")
 
     /**
+     * Call a Supabase Edge Function via POST.
+     * Returns (statusCode, responseBody), or null on network error / unconfigured build.
+     */
+    fun invokeEdgeFunction(
+        functionName: String,
+        jsonBody: String,
+        useAuthToken: Boolean = true
+    ): Pair<Int, String>? {
+        if (!isConfigured()) return null
+        if (useAuthToken) {
+            AuthSessionManager.ensureValidTokenBlocking()
+        }
+        return try {
+            val url = URL("$baseUrl/functions/v1/$functionName")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            applyAuthHeaders(conn, useAuthToken = useAuthToken)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.doOutput = true
+            conn.connectTimeout = 15000
+            conn.readTimeout = 15000
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                writer.write(jsonBody)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { BufferedReader(InputStreamReader(it, "UTF-8")).use { r -> r.readText() } } ?: ""
+            conn.disconnect()
+            code to body
+        } catch (e: Exception) {
+            Log.e("SupabaseClient", "invokeEdgeFunction($functionName) failed: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Refresh a Supabase Auth session using a refresh token.
+     * Does NOT call ensureValidTokenBlocking() to avoid recursion.
+     */
+    fun refreshAuthToken(refreshToken: String): Pair<Int, String>? {
+        if (!isConfigured()) return null
+        return try {
+            val url = URL("$baseUrl/auth/v1/token?grant_type=refresh_token")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("apikey", apiKey)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.doOutput = true
+            conn.connectTimeout = 15000
+            conn.readTimeout = 15000
+            val payload = JsonObject().apply { addProperty("refresh_token", refreshToken) }.toString()
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { BufferedReader(InputStreamReader(it, "UTF-8")).use { r -> r.readText() } } ?: ""
+            conn.disconnect()
+            code to body
+        } catch (e: Exception) {
+            Log.e("SupabaseClient", "refreshAuthToken failed: ${e.message}")
+            null
+        }
+    }
+
+    /**
      * Upsert a row into app_sync table.
      * Uses POST with Prefer: resolution=merge-duplicates
      */
     fun upsertSync(id: String, dataJson: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val body = buildSyncPayload(id, dataJson)
             val url = URL("$baseUrl/rest/v1/app_sync")
@@ -83,6 +155,7 @@ object SupabaseClient {
      */
     fun fetchSync(id: String): String? {
         if (!isConfigured()) return null
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/app_sync?id=eq.${encodeFilterValue(id)}&select=data")
             val conn = url.openConnection() as HttpURLConnection
@@ -127,6 +200,7 @@ object SupabaseClient {
      */
     fun insertRow(table: String, jsonBody: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/$table")
             val conn = url.openConnection() as HttpURLConnection
@@ -159,6 +233,7 @@ object SupabaseClient {
     /** Like insertRow but returns error message on failure, null on success */
     fun insertRowDetailed(table: String, jsonBody: String): String? {
         if (!isConfigured()) return "Supabase is not configured"
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/$table")
             val conn = url.openConnection() as HttpURLConnection
@@ -194,6 +269,7 @@ object SupabaseClient {
     /** Insert and return the created row JSON (with server-generated id). Returns null on failure. */
     fun insertRowReturning(table: String, jsonBody: String): String? {
         if (!isConfigured()) return null
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/$table")
             val conn = url.openConnection() as HttpURLConnection
@@ -233,6 +309,7 @@ object SupabaseClient {
      */
     fun upsertRow(table: String, jsonBody: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/$table")
             val conn = url.openConnection() as HttpURLConnection
@@ -271,6 +348,7 @@ object SupabaseClient {
      */
     fun deleteRow(table: String, id: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/$table?id=eq.${encodeFilterValue(id)}")
             val conn = url.openConnection() as HttpURLConnection
@@ -289,6 +367,7 @@ object SupabaseClient {
 
     fun deleteByColumn(table: String, column: String, value: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/rest/v1/$table?$column=eq.${encodeFilterValue(value)}")
             val conn = url.openConnection() as HttpURLConnection
@@ -310,6 +389,7 @@ object SupabaseClient {
      */
     fun deleteAll(table: String, ownerPhone: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         if (ownerPhone.isBlank()) {
             Log.e("SupabaseClient", "deleteAll($table) blocked: ownerPhone is blank")
             return false
@@ -339,6 +419,7 @@ object SupabaseClient {
      */
     fun fetchRows(table: String, filters: Map<String, String>? = null): String? {
         if (!isConfigured()) return null
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val filterQuery = filters?.entries?.joinToString("&") { "${it.key}=eq.${encodeFilterValue(it.value)}" } ?: ""
             val separator = if (filterQuery.isNotEmpty()) "&" else ""
@@ -416,6 +497,7 @@ object SupabaseClient {
     /** Upload a file to Supabase Storage and return its public URL */
     fun uploadFile(bucket: String, path: String, data: ByteArray): String? {
         if (!isConfigured()) return null
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/storage/v1/object/$bucket/$path")
             val conn = url.openConnection() as HttpURLConnection
@@ -446,6 +528,7 @@ object SupabaseClient {
     /** Delete a file from Supabase Storage */
     fun deleteFile(bucket: String, path: String): Boolean {
         if (!isConfigured()) return false
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val url = URL("$baseUrl/storage/v1/object/$bucket/$path")
             val conn = url.openConnection() as HttpURLConnection
@@ -469,6 +552,7 @@ object SupabaseClient {
      */
     fun fetchNotificationsForPhone(phone: String): List<Map<String, String>>? {
         if (!isConfigured()) return emptyList()
+        AuthSessionManager.ensureValidTokenBlocking()
         return try {
             val encodedPhone = encodeFilterValue(phone)
             val url = URL("$baseUrl/rest/v1/notifications?or=(target_phone.eq.$encodedPhone,target_phone.is.null)&order=created_at.desc&limit=50")

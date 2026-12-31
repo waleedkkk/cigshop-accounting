@@ -44,6 +44,7 @@ object CurrentUser {
 
     fun logout() {
         user = null
+        AuthSessionManager.clearSession()
         com.cigshop.accounting.feature.settings.SettingsStore.resetOnLogout()
         com.cigshop.accounting.core.subscription.SubscriptionManager.reset()
         com.cigshop.accounting.core.data.TransactionStore.transactions.clear()

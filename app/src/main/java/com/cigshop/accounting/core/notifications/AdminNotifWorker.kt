@@ -23,6 +23,13 @@ class AdminNotifWorker(
             val phone = prefsRepo.loadAll().shopPhone
             if (phone.isBlank()) return Result.success()
 
+            if (com.cigshop.accounting.core.auth.AuthSessionManager.currentSession == null) {
+                com.cigshop.accounting.core.auth.AuthSessionManager.loadFromDisk()
+            }
+            if (!SupabaseClient.isConfigured() || !com.cigshop.accounting.core.auth.AuthSessionManager.ensureValidTokenBlocking()) {
+                return Result.success()
+            }
+
             val result = SupabaseClient.fetchNotificationsForPhone(phone)
                 ?: return Result.retry()
 

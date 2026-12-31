@@ -29,7 +29,9 @@ object CloudSyncManager {
         }
         val netOk = SupabaseClient.isNetworkAvailable(context)
         Log.d("CloudSync", "sync: networkAvailable=$netOk")
-        if (!netOk) return@withContext false
+        if (!netOk || !SupabaseClient.isConfigured() || !com.cigshop.accounting.core.auth.AuthSessionManager.ensureValidTokenBlocking()) {
+            return@withContext false
+        }
 
         // Refresh subscription status on each sync
         val op = com.cigshop.accounting.core.auth.CurrentUser.ownerPhone
@@ -58,7 +60,8 @@ object CloudSyncManager {
      * Push all store data to Supabase. Returns true on success.
      */
     suspend fun push(context: Context): Boolean = withContext(Dispatchers.IO) {
-        if (!SupabaseClient.isNetworkAvailable(context)) return@withContext false
+        if (!SupabaseClient.isNetworkAvailable(context) || !SupabaseClient.isConfigured()) return@withContext false
+        if (!com.cigshop.accounting.core.auth.AuthSessionManager.ensureValidTokenBlocking()) return@withContext false
         val op = com.cigshop.accounting.core.auth.CurrentUser.ownerPhone
         if (op.isBlank()) {
             Log.w("CloudSync", "push: ownerPhone is blank — aborting to prevent data leakage")
@@ -67,8 +70,9 @@ object CloudSyncManager {
         Log.d("CloudSync", "push: ownerPhone='$op', products=${com.cigshop.accounting.core.data.InventoryStore.products.size}, txs=${com.cigshop.accounting.core.data.TransactionStore.transactions.size}")
         val allData = StorePersistence.exportAll()
         val syncId = if (op.isNotBlank()) "cigshop_backup_$op" else SYNC_ID
-        val result = SupabaseClient.upsertSync(syncId, allData)
-        Log.d("CloudSync", "push: upsertSync($syncId) result=$result")
+        val blobResult = SupabaseClient.upsertSync(syncId, allData)
+        Log.d("CloudSync", "push: upsertSync($syncId) result=$blobResult")
+        var corePushSuccess = false
         // Push individual products so the products TABLE is up-to-date before pull
         try {
             retryOperation {
@@ -76,17 +80,20 @@ object CloudSyncManager {
                     com.cigshop.accounting.core.data.InventoryStore.products.toList(), op
                 )
             }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${com.cigshop.accounting.core.data.InventoryStore.products.size} products individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllProducts failed", e) }
         // Push individual transactions
         try {
             retryOperation { SupabaseSyncService.pushAllTransactions(TransactionStore.transactions.toList(), op) }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${TransactionStore.transactions.size} transactions individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllTransactions failed", e) }
 
         // Push individual expenses
         try {
             retryOperation { SupabaseSyncService.pushAllExpenses(ExpenseStore.expenses.toList(), op) }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${ExpenseStore.expenses.size} expenses individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllExpenses failed", e) }
 
@@ -94,38 +101,34 @@ object CloudSyncManager {
         try {
             val allParties = PartyStore.customers.toList() + PartyStore.suppliers.toList()
             retryOperation { SupabaseSyncService.pushAllParties(allParties, op) }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${allParties.size} parties individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllParties failed", e) }
 
         // Push individual payments
         try {
             retryOperation { SupabaseSyncService.pushAllPayments(PaymentStore.payments.toList(), op) }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${PaymentStore.payments.size} payments individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllPayments failed", e) }
 
         // Push deliveries
         try {
             retryOperation { SupabaseSyncService.pushAllDeliveries(DeliveryStore.deliveries.toList(), op) }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${DeliveryStore.deliveries.size} deliveries individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllDeliveries failed", e) }
 
         // Push audit log
         try {
             retryOperation { SupabaseSyncService.pushAllAuditEntries(AuditLogStore.entries.toList(), op) }
+            corePushSuccess = true
             Log.d("CloudSync", "push: pushed ${AuditLogStore.entries.size} audit entries individually")
         } catch (e: Exception) { Log.e("CloudSync", "push: pushAllAuditEntries failed", e) }
 
-        // Push users
-        try {
-            val ownerUsers = com.cigshop.accounting.core.auth.UserAccountStore.users
-                .filter { it.ownerPhone == op || it.phone == op }
-            retryOperation { SupabaseSyncService.pushAllUsers(ownerUsers.toList(), op) }
-            Log.d("CloudSync", "push: pushed ${ownerUsers.size} users individually")
-        } catch (e: Exception) { Log.e("CloudSync", "push: pushAllUsers failed", e) }
-
         // Also push settings
         com.cigshop.accounting.feature.settings.SettingsStore.syncToCloud()
-        result
+        blobResult || corePushSuccess
     }
 
     /**
@@ -134,7 +137,8 @@ object CloudSyncManager {
      * If local is empty (new device), replaces entirely.
      */
     suspend fun pullFromTables(context: Context): Boolean = withContext(Dispatchers.IO) {
-        if (!SupabaseClient.isNetworkAvailable(context)) return@withContext false
+        if (!SupabaseClient.isNetworkAvailable(context) || !SupabaseClient.isConfigured()) return@withContext false
+        if (!com.cigshop.accounting.core.auth.AuthSessionManager.ensureValidTokenBlocking()) return@withContext false
         val op = com.cigshop.accounting.core.auth.CurrentUser.ownerPhone
         var anySuccess = false
 
@@ -242,7 +246,15 @@ object CloudSyncManager {
             retryOperation {
                 val remoteUsers = SupabaseSyncService.fetchAllUsersBlocking(op)
                 if (remoteUsers != null && remoteUsers.isNotEmpty()) {
-                    withContext(Dispatchers.Main) { com.cigshop.accounting.core.auth.UserAccountStore.mergeRemote(remoteUsers) }
+                    withContext(Dispatchers.Main) {
+                        com.cigshop.accounting.core.auth.UserAccountStore.replaceFromCloud(remoteUsers)
+                        val currentId = com.cigshop.accounting.core.auth.CurrentUser.user?.id
+                        if (!currentId.isNullOrBlank()) {
+                            com.cigshop.accounting.core.auth.UserAccountStore.users
+                                .firstOrNull { it.id == currentId }
+                                ?.let { com.cigshop.accounting.core.auth.CurrentUser.user = it }
+                        }
+                    }
                     anySuccess = true
                     Log.d("CloudSync", "pullFromTables: merged ${remoteUsers.size} users")
                 }

@@ -219,27 +219,22 @@ object SubscriptionManager {
         }
     }
 
-    /** Create a free subscription for new registration */
+    /** Fetch free subscription created server-side during registration */
     suspend fun createFreeSubscription(phone: String, name: String): Boolean = withContext(Dispatchers.IO) {
         try {
             Log.d(TAG, "createFreeSubscription: phone=$phone, name=$name")
             isCloudSynced = false
 
-            // Check if subscription already exists in cloud
+            // Subscriptions are created server-side by the auth-register Edge Function
+            // (direct client INSERT is blocked by RLS).
             val exists = fetchFromCloud(phone)
-            if (exists) { Log.d(TAG, "createFreeSubscription: already exists"); isCloudSynced = true; return@withContext true }
-
-            val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
-            val today = sdf.format(Date())
-            val json = """{"user_phone":"$phone","user_name":"$name","plan":"free","status":"active","payment_method":"free","start_date":"$today","end_date":"","amount_paid":0,"currency":"ILS","notes":"تسجيل ذاتي"}"""
-            Log.d(TAG, "createFreeSubscription: inserting to Supabase")
-            val ok = SupabaseClient.insertRow("subscriptions", json)
-            Log.d(TAG, "createFreeSubscription: insertRow result=$ok")
-            if (ok) {
-                fetchFromCloud(phone)
+            if (exists) {
+                Log.d(TAG, "createFreeSubscription: fetched from cloud")
                 isCloudSynced = true
+                return@withContext true
             }
-            ok
+            setFreeLocally(phone, name)
+            false
         } catch (e: Exception) {
             Log.e(TAG, "createFreeSubscription: ${e.message}")
             false

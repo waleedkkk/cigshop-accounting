@@ -1,5 +1,6 @@
 package com.cigshop.accounting.core.sync
 
+import com.cigshop.accounting.core.auth.AuthSessionManager
 import com.cigshop.accounting.core.auth.CurrentUser
 import com.cigshop.accounting.core.auth.UserAccount
 import com.cigshop.accounting.core.data.*
@@ -37,6 +38,15 @@ object SupabaseSyncService {
 
     /** Reset failure counter (call after successful full sync). */
     fun resetFailureCount() { syncFailureCount.intValue = 0; lastSyncError.value = "" }
+
+    private fun JsonObject.addOwnerUid(ownerUid: String = AuthSessionManager.tenantUid) {
+        if (ownerUid.isNotBlank()) addProperty("owner_uid", ownerUid)
+    }
+
+    private fun storageImagePath(productId: String): String {
+        val uid = AuthSessionManager.tenantUid
+        return if (uid.isNotBlank()) "$uid/$productId.jpg" else "$productId.jpg"
+    }
 
     // Gson configured for snake_case ↔ camelCase mapping (Supabase uses snake_case)
     private val snakeGson: Gson = GsonBuilder()
@@ -77,6 +87,7 @@ object SupabaseSyncService {
         obj.addProperty("discount_value", tx.discountValue.toPlainString())
         if (includeTaxPercent) obj.addProperty("tax_percent", tx.taxPercent.toPlainString())
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -94,6 +105,7 @@ object SupabaseSyncService {
         obj.addProperty("cost_at_sale", li.safeCostAtSale.toPlainString())
         obj.addProperty("updated_at", updatedAt)
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -116,6 +128,7 @@ object SupabaseSyncService {
         obj.addProperty("is_variable_amount", exp.isVariableAmount)
         obj.addProperty("updated_at", exp.updatedAt)
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -141,6 +154,7 @@ object SupabaseSyncService {
             obj.addProperty("extra_barcodes", com.google.gson.Gson().toJson(p.extraBarcodes))
         }
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -154,6 +168,7 @@ object SupabaseSyncService {
         obj.addProperty("credit_limit", party.safeCreditLimit.toPlainString())
         obj.addProperty("updated_at", party.updatedAt)
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -168,6 +183,7 @@ object SupabaseSyncService {
         if (pay.txId != null) obj.addProperty("tx_id", pay.txId) else obj.add("tx_id", com.google.gson.JsonNull.INSTANCE)
         obj.addProperty("updated_at", pay.updatedAt)
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -179,6 +195,7 @@ object SupabaseSyncService {
         obj.addProperty("password", user.password)
         obj.addProperty("role", user.role)
         obj.addProperty("owner_phone", user.ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -235,6 +252,7 @@ object SupabaseSyncService {
         if (d.transactionId != null) obj.addProperty("transaction_id", d.transactionId) else obj.add("transaction_id", com.google.gson.JsonNull.INSTANCE)
         obj.addProperty("updated_at", d.updatedAt)
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -248,6 +266,7 @@ object SupabaseSyncService {
         obj.addProperty("unit", li.unit)
         obj.addProperty("updated_at", updatedAt)
         obj.addProperty("owner_phone", ownerPhone)
+        obj.addOwnerUid()
         return obj.toString()
     }
 
@@ -363,15 +382,17 @@ object SupabaseSyncService {
                 patch.addProperty("id", p.id)
                 patch.addProperty("image_url", url)
                 patch.addProperty("owner_phone", op)
+                patch.addOwnerUid()
                 SupabaseClient.upsertRow("products", patch.toString())
             }
         } else if (!p.imageUrl.isNullOrBlank()) {
             // Image deleted locally — remove from Storage
-            try { SupabaseClient.deleteFile("product-images", "${p.id}.jpg") } catch (_: Exception) {}
+            try { SupabaseClient.deleteFile("product-images", storageImagePath(p.id)) } catch (_: Exception) {}
             val patch = com.google.gson.JsonObject()
             patch.addProperty("id", p.id)
             patch.addProperty("image_url", "")
             patch.addProperty("owner_phone", op)
+            patch.addOwnerUid()
             SupabaseClient.upsertRow("products", patch.toString())
         }
     }
@@ -383,7 +404,7 @@ object SupabaseSyncService {
         if (!file.exists()) return null
         return try {
             val bytes = file.readBytes()
-            SupabaseClient.uploadFile("product-images", "$productId.jpg", bytes)
+            SupabaseClient.uploadFile("product-images", storageImagePath(productId), bytes)
         } catch (e: Exception) {
             android.util.Log.e("SyncService", "uploadProductImage failed for $productId", e)
             null
@@ -410,6 +431,7 @@ object SupabaseSyncService {
                         patch.addProperty("id", p.id)
                         patch.addProperty("image_url", url)
                         patch.addProperty("owner_phone", ownerPhone)
+                        patch.addOwnerUid()
                         SupabaseClient.upsertRow("products", patch.toString())
                     }
                 }
@@ -513,6 +535,7 @@ object SupabaseSyncService {
         obj.addProperty("details", entry.details)
         obj.addProperty("updated_at", System.currentTimeMillis())
         obj.addProperty("owner_phone", CurrentUser.ownerPhone)
+        obj.addOwnerUid()
         SupabaseClient.upsertRow("audit_log", obj.toString())
     }
 
@@ -530,6 +553,7 @@ object SupabaseSyncService {
                 obj.addProperty("details", entry.details)
                 obj.addProperty("updated_at", System.currentTimeMillis())
                 obj.addProperty("owner_phone", ownerPhone)
+                obj.addOwnerUid()
                 SupabaseClient.upsertRow("audit_log", obj.toString())
             } catch (e: Exception) {
                 android.util.Log.e("SyncService", "pushAllAuditEntries exception for id=${entry.id}", e)

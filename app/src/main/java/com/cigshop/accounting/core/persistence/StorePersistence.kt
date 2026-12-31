@@ -114,7 +114,7 @@ object StorePersistence {
     fun exportAll(): String {
         val allData = mutableMapOf<String, String>()
         val dir = dataDir()
-        dir.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
+        dir.listFiles()?.filter { it.extension == "json" && it.nameWithoutExtension != "auth_session" }?.forEach { file ->
             allData[file.nameWithoutExtension] = decodeStoredPayload(file.readText())
         }
         return gson.toJson(allData)
@@ -176,4 +176,12 @@ object StorePersistence {
     }
 
     fun exists(key: String): Boolean = File(dataDir(), "$key.json").exists()
+
+    fun delete(key: String) {
+        try {
+            File(dataDir(), "$key.json").delete()
+        } catch (e: Exception) {
+            Log.e("StorePersistence", "delete($key) failed: ${e.message}", e)
+        }
+    }
 }

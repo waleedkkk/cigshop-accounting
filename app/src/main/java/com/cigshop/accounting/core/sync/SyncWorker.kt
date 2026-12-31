@@ -19,7 +19,18 @@ class SyncWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            // Ensure data stores are loaded (may run after process death without MainActivity)
+            // Ensure data stores & auth session are loaded (may run after process death without MainActivity)
+            if (com.cigshop.accounting.core.auth.AuthSessionManager.currentSession == null) {
+                com.cigshop.accounting.core.auth.AuthSessionManager.loadFromDisk()
+            }
+            if (com.cigshop.accounting.core.auth.UserAccountStore.users.isEmpty()) {
+                com.cigshop.accounting.core.auth.UserAccountStore.loadFromDisk()
+            }
+            val session = com.cigshop.accounting.core.auth.AuthSessionManager.currentSession
+            if (com.cigshop.accounting.core.auth.CurrentUser.user == null && session != null) {
+                com.cigshop.accounting.core.auth.CurrentUser.user =
+                    com.cigshop.accounting.core.auth.UserAccountStore.users.firstOrNull { it.phone == session.userPhone }
+            }
             ensureStoresLoaded()
 
             Log.d("SyncWorker", "Starting periodic sync...")

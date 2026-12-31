@@ -161,7 +161,9 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
     // (fetching without filter would mix users from different accounts).
     LaunchedEffect(prefsLoaded) {
         if (!prefsLoaded) return@LaunchedEffect
-        if (UserAccountStore.users.isEmpty() && savedPhone.isNotBlank()) {
+        if (UserAccountStore.users.isEmpty() && savedPhone.isNotBlank() &&
+            com.cigshop.accounting.core.auth.AuthSessionManager.currentSession != null
+        ) {
             withContext(Dispatchers.IO) {
                 val result = SupabaseSyncService.fetchAllUsersBlocking(savedPhone)
                 withContext(Dispatchers.Main) {
@@ -203,7 +205,19 @@ fun AppNavigation(modifier: Modifier = Modifier, startState: AuthStartState = Au
             if (user != null) {
                 CurrentUser.user = user
                 isAuthenticated = true
-                scope.launch { CloudSyncManager.sync(context) }
+                scope.launch {
+                    if (com.cigshop.accounting.core.sync.SupabaseClient.isConfigured() &&
+                        !com.cigshop.accounting.core.auth.AuthSessionManager.isLoggedIn
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            com.cigshop.accounting.core.auth.AuthSessionManager.loginBlocking(
+                                savedPhone.trim(),
+                                savedPassword
+                            )
+                        }
+                    }
+                    CloudSyncManager.sync(context)
+                }
             }
         }
     }
