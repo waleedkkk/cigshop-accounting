@@ -38,12 +38,13 @@ async function hashPasswordV3(plain: string): Promise<string> {
   return `v3:${PBKDF2_ITERATIONS}:${bytesToHex(salt)}:${bytesToHex(new Uint8Array(derived))}`;
 }
 
-function formatTodayDdMmYyyy(): string {
-  const now = new Date();
-  const dd = String(now.getUTCDate()).padStart(2, "0");
-  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const yyyy = now.getUTCFullYear();
-  return `${dd}/${mm}/${yyyy}`;
+function formatIsoDate(offsetDays = 0): string {
+  const dt = new Date();
+  dt.setUTCDate(dt.getUTCDate() + offsetDays);
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const yyyy = dt.getUTCFullYear();
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 Deno.serve(async (req: Request) => {
@@ -144,7 +145,7 @@ Deno.serve(async (req: Request) => {
       throw new Error(`insert user failed: ${insertUserErr.message}`);
     }
 
-    // Ensure free subscription exists for this shop owner
+    // Ensure 14-day Pro trial subscription exists for this shop owner
     const { data: existingSubs, error: subCheckErr } = await adminClient
       .from("subscriptions")
       .select("id, owner_uid")
@@ -166,14 +167,14 @@ Deno.serve(async (req: Request) => {
       const { error: subInsertErr } = await adminClient.from("subscriptions").insert({
         user_phone: phone,
         user_name: name,
-        plan: "free",
+        plan: "pro",
         status: "active",
-        payment_method: "free",
-        start_date: formatTodayDdMmYyyy(),
-        end_date: "",
+        payment_method: "trial",
+        start_date: formatIsoDate(0),
+        end_date: formatIsoDate(14),
         amount_paid: 0,
         currency: "ILS",
-        notes: "تسجيل ذاتي",
+        notes: "فترة تجريبية مجانية (14 يوماً)",
         owner_uid: uid,
       });
       if (subInsertErr) {

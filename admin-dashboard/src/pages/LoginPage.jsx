@@ -79,6 +79,12 @@ export default function LoginPage({ onLogin }) {
         <button type="submit" className="btn-primary" style={{ width: '100%', padding: 12, fontSize: 16 }} disabled={loading}>
           {loading ? '...' : 'دخول'}
         </button>
+
+        <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+          <a href="/portal" style={{ color: 'var(--primary)', fontSize: 13, fontWeight: 500 }}>
+            🏪 دخول بوابة التاجر (أصحاب المتاجر) ←
+          </a>
+        </div>
       </form>
     </div>
   )

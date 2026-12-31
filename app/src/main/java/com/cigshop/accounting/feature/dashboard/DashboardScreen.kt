@@ -374,6 +374,46 @@ fun DashboardScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Trial / expiry status banner
+            val subDaysLeft = com.cigshop.accounting.core.subscription.SubscriptionManager.daysRemaining
+            val subIsTrial = com.cigshop.accounting.core.subscription.SubscriptionManager.isTrial
+            val subPlan = com.cigshop.accounting.core.subscription.SubscriptionManager.current.plan
+            val showSubBanner = subPlan != "free" && subDaysLeft != null && (subDaysLeft < 0L || (subIsTrial && subDaysLeft <= 5L) || subDaysLeft <= 3L)
+            if (showSubBanner && subDaysLeft != null) {
+                item {
+                    val isExpired = subDaysLeft < 0L
+                    val bannerColor = if (isExpired) Color(0xFFC62828) else Color(0xFFE65100)
+                    val bannerText = when {
+                        isExpired -> "⏰ انتهت باقتك (${subPlan.uppercase()}) — اضغط لتجديد أو تفعيل كود"
+                        subDaysLeft == 0L -> "⚠️ تنتهي باقتك اليوم — اضغط للتجديد"
+                        subIsTrial -> "🎁 متبقي $subDaysLeft يوم من التجربة الاحترافية — اضغط للترقية"
+                        else -> "⚠️ متبقي $subDaysLeft يوم على انتهاء اشتراكك — اضغط للتجديد"
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onNavigate(Screen.Settings.route) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = bannerColor.copy(alpha = 0.12f)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                bannerText,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = bannerColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text("إعدادات ←", style = MaterialTheme.typography.labelSmall, color = bannerColor)
+                        }
+                    }
+                }
+            }
+
             // Active Shift Status Banner
             item {
                 val activeShift = com.cigshop.accounting.core.data.ShiftStore.currentOpenShift

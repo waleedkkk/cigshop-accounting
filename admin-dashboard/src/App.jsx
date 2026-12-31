@@ -17,9 +17,19 @@ import UsersPage from './pages/UsersPage'
 import ContentPage from './pages/ContentPage'
 import FeatureFlagsPage from './pages/FeatureFlagsPage'
 import CrashReportsPage from './pages/CrashReportsPage'
+import MerchantPortalApp from './pages/portal/MerchantPortalApp'
 
 
 export default function App() {
+  const isPortalRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/portal')
+  if (isPortalRoute) {
+    return <MerchantPortalApp />
+  }
+
+  return <AdminDashboardApp />
+}
+
+function AdminDashboardApp() {
   const [session, setSession] = useState(null)
   const [checkingAuth, setCheckingAuth] = useState(true)
 

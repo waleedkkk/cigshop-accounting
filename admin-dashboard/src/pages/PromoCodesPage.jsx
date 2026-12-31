@@ -12,6 +12,8 @@ export default function PromoCodesPage() {
     max_uses: 100,
     valid_until: '',
     applicable_plans: 'all',
+    grant_plan: '',
+    duration_days: 30,
   })
   const [error, setError] = useState('')
 
@@ -22,10 +24,12 @@ export default function PromoCodesPage() {
 
     const { error: insertErr } = await supabase.from('promo_codes').insert({
       code: form.code.trim().toUpperCase(),
-      discount_percent: Number(form.discount_percent),
+      discount_percent: form.grant_plan ? 0 : Number(form.discount_percent),
       max_uses: Number(form.max_uses),
       valid_until: form.valid_until || null,
       applicable_plans: form.applicable_plans,
+      grant_plan: form.grant_plan || null,
+      duration_days: form.grant_plan ? Math.max(1, Number(form.duration_days) || 30) : 30,
       is_active: true,
       used_count: 0,
     })
@@ -33,7 +37,7 @@ export default function PromoCodesPage() {
     if (insertErr) {
       setError(insertErr.message.includes('unique') ? 'هذا الكود موجود مسبقاً' : insertErr.message)
     } else {
-      setForm({ code: '', discount_percent: 20, max_uses: 100, valid_until: '', applicable_plans: 'all' })
+      setForm({ code: '', discount_percent: 20, max_uses: 100, valid_until: '', applicable_plans: 'all', grant_plan: '', duration_days: 30 })
       setShowForm(false)
       refetch()
     }
@@ -52,7 +56,12 @@ export default function PromoCodesPage() {
 
   const columns = [
     { key: 'code', label: 'الكود', render: (v) => <strong style={{ fontFamily: 'monospace', letterSpacing: 1 }}>{v}</strong> },
-    { key: 'discount_percent', label: 'الخصم', render: (v) => `${v}%` },
+    {
+      key: 'grant_plan', label: 'النوع',
+      render: (v, row) => v
+        ? <span className={`badge badge-${v}`}>{v === 'business' ? 'ترقية أعمال' : 'ترقية احترافية'} ({row.duration_days || 30} يوم)</span>
+        : <span>خصم {row.discount_percent}%</span>
+    },
     { key: 'used_count', label: 'الاستخدام', render: (v, row) => `${v} / ${row.max_uses}` },
     {
       key: 'valid_until', label: 'صالح حتى',
@@ -68,7 +77,7 @@ export default function PromoCodesPage() {
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
-        <h1 style={{ fontSize: 24 }}>🎫 أكواد الخصم</h1>
+        <h1 style={{ fontSize: 24 }}>🎫 أكواد الترقية والخصم</h1>
         <button className="btn-accent" onClick={() => setShowForm(!showForm)}>
           {showForm ? 'إلغاء' : '➕ كود جديد'}
         </button>
@@ -80,16 +89,31 @@ export default function PromoCodesPage() {
             <div>
               <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>الكود</label>
               <input
-                placeholder="WELCOME50"
+                placeholder="PRO30"
                 value={form.code}
                 onChange={e => setForm({ ...form, code: e.target.value })}
                 style={{ fontFamily: 'monospace', textTransform: 'uppercase' }}
               />
             </div>
             <div>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>نسبة الخصم %</label>
-              <input type="number" min="1" max="100" value={form.discount_percent} onChange={e => setForm({ ...form, discount_percent: e.target.value })} />
+              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>نوع الكود</label>
+              <select value={form.grant_plan} onChange={e => setForm({ ...form, grant_plan: e.target.value })}>
+                <option value="">خصم بنسبة مئوية</option>
+                <option value="pro">ترقية/تمديد احترافية (Pro)</option>
+                <option value="business">ترقية/تمديد أعمال (Business)</option>
+              </select>
             </div>
+            {form.grant_plan ? (
+              <div>
+                <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>مدة التفعيل (أيام)</label>
+                <input type="number" min="1" value={form.duration_days} onChange={e => setForm({ ...form, duration_days: e.target.value })} />
+              </div>
+            ) : (
+              <div>
+                <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>نسبة الخصم %</label>
+                <input type="number" min="1" max="100" value={form.discount_percent} onChange={e => setForm({ ...form, discount_percent: e.target.value })} />
+              </div>
+            )}
             <div>
               <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>الحد الأقصى</label>
               <input type="number" min="1" value={form.max_uses} onChange={e => setForm({ ...form, max_uses: e.target.value })} />
@@ -106,9 +130,9 @@ export default function PromoCodesPage() {
                 <option value="business">أعمال فقط</option>
               </select>
             </div>
-            <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-              <button type="submit" className="btn-primary" style={{ width: '100%' }}>✅ إنشاء</button>
-            </div>
+          </div>
+          <div style={{ marginTop: 12, display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="submit" className="btn-primary">✅ إنشاء الكود</button>
           </div>
           {error && <p style={{ color: 'var(--danger)', marginTop: 8 }}>{error}</p>}
         </form>

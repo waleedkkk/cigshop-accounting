@@ -226,11 +226,23 @@ fun SettingsScreen(
                     }
 
                     if (sub.endDate.isNotBlank()) {
+                        val daysLeft = SubscriptionManager.daysRemaining
                         Spacer(Modifier.height(4.dp))
+                        val endText = when {
+                            daysLeft == null -> "ينتهي: ${sub.endDate}"
+                            daysLeft < 0 -> "⏰ انتهت الصلاحية (${sub.endDate}) — عاد المتجر لحدود الباقة المجانية"
+                            daysLeft == 0L -> "⚠️ ينتهي اليوم (${sub.endDate})"
+                            SubscriptionManager.isTrial -> "🎁 متبقي $daysLeft يوم من الفترة التجريبية (حتى ${sub.endDate})"
+                            else -> "ينتهي: ${sub.endDate} (متبقي $daysLeft يوم)"
+                        }
                         Text(
-                            "ينتهي: ${sub.endDate}",
+                            endText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = when {
+                                daysLeft != null && daysLeft <= 3L -> MaterialTheme.colorScheme.error
+                                SubscriptionManager.isTrial -> Color(0xFFE65100)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     } else if (sub.plan != "free") {
                         Spacer(Modifier.height(4.dp))
@@ -241,33 +253,36 @@ fun SettingsScreen(
                         )
                     }
 
-                    if (sub.plan == "free") {
+                    val prodCount = SubscriptionManager.productCount
+                    val prodLimit = SubscriptionManager.productLimit
+                    val txCount   = SubscriptionManager.txThisMonthCount
+                    val txLimit   = SubscriptionManager.txMonthlyLimit
+                    val userCount = SubscriptionManager.userCount
+                    val userLimit = SubscriptionManager.userLimit
+                    val hasFiniteCaps = prodLimit != Int.MAX_VALUE || txLimit != Int.MAX_VALUE || userLimit != Int.MAX_VALUE
+
+                    if (hasFiniteCaps) {
                         Spacer(Modifier.height(10.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                         Spacer(Modifier.height(12.dp))
-
-                        val prodCount = SubscriptionManager.productCount
-                        val prodLimit = SubscriptionManager.productLimit
-                        val txCount   = SubscriptionManager.txThisMonthCount
-                        val txLimit   = SubscriptionManager.txMonthlyLimit
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            CircularUsageIndicator(
-                                used  = prodCount,
-                                total = prodLimit,
-                                label = "📦 المنتجات"
-                            )
-                            CircularUsageIndicator(
-                                used  = txCount,
-                                total = txLimit,
-                                label = "💰 المعاملات"
-                            )
+                            if (prodLimit != Int.MAX_VALUE) {
+                                CircularUsageIndicator(used = prodCount, total = prodLimit, label = "📦 المنتجات")
+                            }
+                            if (txLimit != Int.MAX_VALUE) {
+                                CircularUsageIndicator(used = txCount, total = txLimit, label = "💰 المعاملات")
+                            }
+                            if (userLimit != Int.MAX_VALUE) {
+                                CircularUsageIndicator(used = userCount, total = userLimit, label = "👥 الموظفين")
+                            }
                         }
                         Spacer(Modifier.height(12.dp))
+                    }
 
+                    if (SubscriptionManager.isFree) {
                         // ── Plan comparison ──
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                         Spacer(Modifier.height(12.dp))
@@ -441,12 +456,11 @@ fun SettingsScreen(
                         }
                     }
 
-                    // حقل كود الخصم — يظهر فقط على الخطة المجانية للترقية
-                    if (sub.plan == "free") {
+                    if (CurrentUser.isSuperAdmin || CurrentUser.canChangeSettings) {
                     Spacer(Modifier.height(12.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     Spacer(Modifier.height(10.dp))
-                    Text("🎟️ كود الخصم", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("🎟️ كود الترقية أو الخصم", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -462,7 +476,12 @@ fun SettingsScreen(
                                 if (promoCodeInput.isNotBlank()) {
                                     promoLoading = true
                                     scope.launch {
-                                        promoResult = SubscriptionManager.validatePromoCode(promoCodeInput, sub.plan)
+                                        val res = SubscriptionManager.redeemPromoCode(promoCodeInput)
+                                        promoResult = res
+                                        if (res.valid && res.mode == "upgrade") {
+                                            promoCodeInput = ""
+                                            snackbarHostState.showSnackbar(res.message.ifBlank { "✅ تم تفعيل الباقة بنجاح" })
+                                        }
                                         promoLoading = false
                                     }
                                 }
@@ -470,14 +489,18 @@ fun SettingsScreen(
                             enabled = !promoLoading && promoCodeInput.isNotBlank()
                         ) {
                             if (promoLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                            else Text("تحقق")
+                            else Text("تفعيل")
                         }
                     }
                     promoResult?.let { result ->
                         Spacer(Modifier.height(4.dp))
                         if (result.valid) {
+                            val okMsg = result.message.ifBlank {
+                                if (result.mode == "upgrade") "✅ تم تفعيل الباقة حتى ${result.endDate}"
+                                else "✅ كود صالح — خصم ${result.discountPercent}%"
+                            }
                             Text(
-                                "✅ كود صالح — خصم ${result.discountPercent}%",
+                                okMsg,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF2E7D32)
                             )
@@ -489,7 +512,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    } // end if free
+                    }
                 }
             }
 
@@ -999,7 +1022,7 @@ fun SettingsScreen(
                 SettingsSection(title = "حول التطبيق", icon = "ℹ️", iconColors = Pair(Color(0xFF90A4AE), Color(0xFF546E7A)), description = "الإصدار، المطور", settingsCount = 3) {
                     SettingsRow(label = "الإصدار", value = "1.0.0")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    SettingsRow(label = "البناء", value = "Phase 2B")
+                    SettingsRow(label = "البناء", value = "Phase 3")
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     SettingsRow(label = "المطور", value = "Waleed Abu Aita")
                 }

@@ -21,7 +21,12 @@ import java.util.Locale
 data class PromoCodeResult(
     val valid: Boolean,
     val discountPercent: Int = 0,
-    val errorMessage: String = ""
+    val errorMessage: String = "",
+    val mode: String = "discount", // "discount" | "upgrade"
+    val grantedPlan: String = "",
+    val durationDays: Int = 0,
+    val endDate: String = "",
+    val message: String = ""
 )
 
 data class Subscription(
@@ -94,56 +99,68 @@ object SubscriptionManager {
     val bizMaxTx: Int        get() = dynamicBizLimits["transactions"]  ?: -1
     val bizMaxUsers: Int     get() = dynamicBizLimits["users"]         ?: -1
 
-    val planLabel: String get() = when (current.plan) {
-        "pro" -> "💎 احترافية"
-        "business" -> "🏢 أعمال"
+    val effectivePlan: String
+        get() = SubscriptionCalculator.effectivePlan(current.plan, current.status, current.endDate)
+
+    val daysRemaining: Long?
+        get() = SubscriptionCalculator.daysRemaining(current.endDate)
+
+    val isTrial: Boolean
+        get() = SubscriptionCalculator.isTrial(current.plan, current.paymentMethod)
+
+    val planLabel: String get() = when {
+        isTrial && isActive -> "🎁 تجريبية احترافية"
+        current.plan == "pro" -> "💎 احترافية"
+        current.plan == "business" -> "🏢 أعمال"
         else -> "🆓 مجانية"
     }
 
-    val statusLabel: String get() = when (current.status) {
-        "active" -> "✅ نشط"
-        "expired" -> "⏰ منتهي"
-        "cancelled" -> "❌ ملغي"
+    val statusLabel: String get() = when {
+        isExpired() && current.plan != "free" -> "⏰ منتهي"
+        current.status == "active" -> "✅ نشط"
+        current.status == "expired" -> "⏰ منتهي"
+        current.status == "cancelled" -> "❌ ملغي"
         else -> current.status
     }
 
     val isActive: Boolean get() = current.status == "active" && !isExpired()
-    val isFree: Boolean get() = current.plan == "free"
-    val isPro: Boolean get() = current.plan == "pro" && isActive
-    val isBusiness: Boolean get() = current.plan == "business" && isActive
+    val isFree: Boolean get() = effectivePlan == "free"
+    val isPro: Boolean get() = effectivePlan == "pro"
+    val isBusiness: Boolean get() = effectivePlan == "business"
 
-    private fun isExpired(): Boolean {
-        if (current.endDate.isBlank()) return false
-        return try {
-            val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
-            val end = sdf.parse(current.endDate)
-            end != null && end.before(Date())
-        } catch (_: Exception) { false }
-    }
+    private fun isExpired(): Boolean = SubscriptionCalculator.isExpired(current.endDate)
 
-    // --- Limit checks ---
+    // --- Limit checks (enforced dynamically for free, pro, and business) ---
 
-    fun canAddProduct(): Boolean {
-        if (!isFree) return true
-        return InventoryStore.products.size < effectiveMaxProducts
-    }
+    private fun rawProductLimit(): Int =
+        SubscriptionCalculator.limitFor(effectivePlan, effectiveMaxProducts, proMaxProducts, bizMaxProducts)
 
-    fun canAddTransaction(): Boolean {
-        if (!isFree) return true
-        return transactionsThisMonth() < effectiveMaxTx
-    }
+    private fun rawTxLimit(): Int =
+        SubscriptionCalculator.limitFor(effectivePlan, effectiveMaxTx, proMaxTx, bizMaxTx)
+
+    private fun rawUserLimit(): Int =
+        SubscriptionCalculator.limitFor(effectivePlan, effectiveMaxUsers, proMaxUsers, bizMaxUsers)
+
+    fun canAddProduct(): Boolean =
+        SubscriptionCalculator.isWithinLimit(InventoryStore.products.size, rawProductLimit())
+
+    fun canAddTransaction(): Boolean =
+        SubscriptionCalculator.isWithinLimit(transactionsThisMonth(), rawTxLimit())
 
     fun canSync(): Boolean = !isFree
 
-    fun canAddUser(): Boolean {
-        if (!isFree) return true
-        return com.cigshop.accounting.core.auth.UserAccountStore.users.size < effectiveMaxUsers
-    }
+    fun canAddUser(): Boolean =
+        SubscriptionCalculator.isWithinLimit(
+            com.cigshop.accounting.core.auth.UserAccountStore.users.size,
+            rawUserLimit()
+        )
 
-    val productLimit: Int get() = if (isFree) effectiveMaxProducts else Int.MAX_VALUE
-    val txMonthlyLimit: Int get() = if (isFree) effectiveMaxTx else Int.MAX_VALUE
+    val productLimit: Int get() = rawProductLimit().let { if (it < 0) Int.MAX_VALUE else it }
+    val txMonthlyLimit: Int get() = rawTxLimit().let { if (it < 0) Int.MAX_VALUE else it }
+    val userLimit: Int get() = rawUserLimit().let { if (it < 0) Int.MAX_VALUE else it }
     val productCount: Int get() = InventoryStore.products.size
     val txThisMonthCount: Int get() = transactionsThisMonth()
+    val userCount: Int get() = com.cigshop.accounting.core.auth.UserAccountStore.users.size
 
     private fun transactionsThisMonth(): Int {
         val cal = Calendar.getInstance()
@@ -252,45 +269,62 @@ object SubscriptionManager {
         saveToCache()
     }
 
-    /** Validate a promo code against Supabase: checks expiry, usage, applicable plan */
-    suspend fun validatePromoCode(code: String, plan: String): PromoCodeResult {
-        if (code.isBlank()) return PromoCodeResult(false, errorMessage = "الكود فارغ")
+    /** Validate or redeem a promo code via the server-side redeem-promo-code Edge Function. */
+    suspend fun validatePromoCode(code: String, plan: String): PromoCodeResult = redeemPromoCode(code)
+
+    suspend fun redeemPromoCode(code: String): PromoCodeResult {
+        val clean = code.trim().uppercase(Locale.US)
+        if (clean.isBlank()) return PromoCodeResult(false, errorMessage = "الكود فارغ")
         return withContext(Dispatchers.IO) {
             try {
-                val raw = SupabaseClient.fetchRows(
-                    "promo_codes",
-                    mapOf("code" to code.uppercase(), "is_active" to "true")
-                ) ?: return@withContext PromoCodeResult(false, errorMessage = "تعذر الاتصال")
+                val payload = com.google.gson.JsonObject().apply {
+                    addProperty("code", clean)
+                }.toString()
+                val res = SupabaseClient.invokeEdgeFunction("redeem-promo-code", payload, useAuthToken = true)
+                    ?: return@withContext PromoCodeResult(false, errorMessage = "تعذر الاتصال بالخادم")
+                val (httpCode, body) = res
+                val json = try {
+                    com.google.gson.JsonParser.parseString(body).asJsonObject
+                } catch (_: Exception) {
+                    null
+                }
+                if (httpCode !in 200..299 || json == null) {
+                    val errMsg = json?.get("error")?.takeIf { !it.isJsonNull }?.asString
+                        ?: "تعذر التحقق من الكود ($httpCode)"
+                    return@withContext PromoCodeResult(false, errorMessage = errMsg)
+                }
 
-                val list: List<Map<String, Any>> = gson.fromJson(
-                    raw, object : TypeToken<List<Map<String, Any>>>() {}.type
-                ) ?: emptyList()
-                if (list.isEmpty()) return@withContext PromoCodeResult(false, errorMessage = "الكود غير صحيح أو غير فعّال")
-
-                val promo = list[0]
-                val validUntil = promo["valid_until"] as? String
-                if (!validUntil.isNullOrBlank()) {
-                    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-                    val expiry = sdf.parse(validUntil)
-                    if (expiry != null && expiry.before(Date())) {
-                        return@withContext PromoCodeResult(false, errorMessage = "انتهت صلاحية الكود")
+                val mode = json.get("mode")?.takeIf { !it.isJsonNull }?.asString ?: "discount"
+                val message = json.get("message")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                if (mode == "upgrade") {
+                    val subObj = json.getAsJsonObject("subscription")
+                    if (subObj != null) {
+                        val updated = gson.fromJson(subObj, Subscription::class.java)
+                        if (updated != null) {
+                            current = updated.safe()
+                            isCloudSynced = true
+                            saveToCache()
+                        }
                     }
+                    PromoCodeResult(
+                        valid = true,
+                        mode = "upgrade",
+                        grantedPlan = json.get("granted_plan")?.takeIf { !it.isJsonNull }?.asString ?: "",
+                        durationDays = json.get("duration_days")?.takeIf { !it.isJsonNull }?.asInt ?: 0,
+                        endDate = json.get("end_date")?.takeIf { !it.isJsonNull }?.asString ?: "",
+                        message = message
+                    )
+                } else {
+                    PromoCodeResult(
+                        valid = true,
+                        discountPercent = json.get("discount_percent")?.takeIf { !it.isJsonNull }?.asInt ?: 0,
+                        mode = "discount",
+                        message = message
+                    )
                 }
-                val maxUses = (promo["max_uses"] as? Double)?.toInt()
-                val usedCount = (promo["used_count"] as? Double)?.toInt() ?: 0
-                if (maxUses != null && usedCount >= maxUses) {
-                    return@withContext PromoCodeResult(false, errorMessage = "تم استنفاد هذا الكود")
-                }
-                val applicablePlans = promo["applicable_plans"] as? String ?: "all"
-                if (applicablePlans != "all" && applicablePlans != plan) {
-                    return@withContext PromoCodeResult(false, errorMessage = "الكود غير صالح لهذه الخطة")
-                }
-
-                val discountPercent = (promo["discount_percent"] as? Double)?.toInt() ?: 0
-                PromoCodeResult(true, discountPercent)
             } catch (e: Exception) {
-                Log.e(TAG, "validatePromoCode: ${e.message}")
-                PromoCodeResult(false, errorMessage = "خطأ في التحقق")
+                Log.e(TAG, "redeemPromoCode: ${e.message}")
+                PromoCodeResult(false, errorMessage = "خطأ في التحقق من الكود")
             }
         }
     }
