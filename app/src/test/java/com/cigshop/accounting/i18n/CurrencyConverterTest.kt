@@ -1,5 +1,6 @@
 package com.cigshop.accounting.i18n
 
+import com.cigshop.accounting.core.i18n.CurrencyConverter
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.math.BigDecimal
