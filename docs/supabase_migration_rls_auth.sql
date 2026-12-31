@@ -44,7 +44,6 @@ ALTER TABLE public.parties                ADD COLUMN IF NOT EXISTS owner_uid uui
 ALTER TABLE public.payments               ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
 ALTER TABLE public.deliveries             ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
 ALTER TABLE public.delivery_line_items    ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
-ALTER TABLE public.app_sync               ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
 ALTER TABLE public.subscriptions          ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
 ALTER TABLE public.support_tickets        ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
 ALTER TABLE public.support_messages       ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id);
@@ -59,12 +58,11 @@ CREATE INDEX IF NOT EXISTS idx_parties_owner_uid          ON public.parties(owne
 CREATE INDEX IF NOT EXISTS idx_payments_owner_uid         ON public.payments(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_deliveries_owner_uid       ON public.deliveries(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_delivery_items_owner_uid   ON public.delivery_line_items(owner_uid);
-CREATE INDEX IF NOT EXISTS idx_app_sync_owner_uid         ON public.app_sync(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_owner_uid    ON public.subscriptions(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_support_tickets_owner_uid  ON public.support_tickets(owner_uid);
 CREATE INDEX IF NOT EXISTS idx_support_messages_owner_uid ON public.support_messages(owner_uid);
 
--- ── 3. Enable RLS on all 17 app tables + admin_users ──────────
+-- ── 3. Enable RLS on all core app tables + admin_users ────────
 ALTER TABLE public.admin_users            ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.users                  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions           ENABLE ROW LEVEL SECURITY;
@@ -76,13 +74,34 @@ ALTER TABLE public.payments               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.deliveries             ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.delivery_line_items    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_log              ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.app_sync               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.subscriptions          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.support_tickets        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.support_messages       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.platform_settings      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.promo_codes            ENABLE ROW LEVEL SECURITY;
+
+-- Optional table: app_sync (absent on some live deployments)
+DO $$
+BEGIN
+    IF to_regclass('public.app_sync') IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE public.app_sync ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_app_sync_owner_uid ON public.app_sync(owner_uid)';
+        EXECUTE 'ALTER TABLE public.app_sync ENABLE ROW LEVEL SECURITY';
+        EXECUTE 'REVOKE ALL ON TABLE public.app_sync FROM anon';
+    END IF;
+END $$;
+
+-- Live table: crash_reports (present in production cig4 project)
+DO $$
+BEGIN
+    IF to_regclass('public.crash_reports') IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE public.crash_reports ADD COLUMN IF NOT EXISTS owner_uid uuid REFERENCES auth.users(id)';
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_crash_reports_owner_uid ON public.crash_reports(owner_uid)';
+        EXECUTE 'ALTER TABLE public.crash_reports ENABLE ROW LEVEL SECURITY';
+        EXECUTE 'REVOKE ALL ON TABLE public.crash_reports FROM anon';
+    END IF;
+END $$;
 
 -- ── 4. Defense-in-depth: revoke anonymous access ──────────────
 REVOKE ALL ON TABLE public.admin_users            FROM anon;
@@ -96,7 +115,6 @@ REVOKE ALL ON TABLE public.payments               FROM anon;
 REVOKE ALL ON TABLE public.deliveries             FROM anon;
 REVOKE ALL ON TABLE public.delivery_line_items    FROM anon;
 REVOKE ALL ON TABLE public.audit_log              FROM anon;
-REVOKE ALL ON TABLE public.app_sync               FROM anon;
 REVOKE ALL ON TABLE public.subscriptions          FROM anon;
 REVOKE ALL ON TABLE public.notifications          FROM anon;
 REVOKE ALL ON TABLE public.support_tickets        FROM anon;
@@ -106,6 +124,24 @@ REVOKE ALL ON TABLE public.promo_codes            FROM anon;
 
 -- admin_users is managed solely via service_role / Supabase SQL Editor
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.admin_users FROM authenticated;
+
+-- ── 4b. Drop legacy open anon/permissive policies ─────────────
+DO $$
+DECLARE
+    pol record;
+BEGIN
+    FOR pol IN
+        SELECT schemaname, tablename, policyname
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND (
+              policyname LIKE 'anon_%'
+              OR policyname = 'service_all_crash'
+          )
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', pol.policyname, pol.schemaname, pol.tablename);
+    END LOOP;
+END $$;
 
 -- ── 5. RLS Policies (authenticated role only; anon denied) ────
 
@@ -186,7 +222,7 @@ CREATE POLICY notifications_select_targeted_or_admin
         OR (
             target_phone IS NOT NULL
             AND target_phone <> ''
-            AND target_phone = COALESCE(auth.jwt() ->> 'phone', '')
+            AND target_phone = COALESCE((select auth.jwt() ->> 'phone'), '')
         )
         OR (select public.is_platform_admin())
     );
@@ -432,16 +468,70 @@ CREATE POLICY delivery_line_items_owner_or_admin_all
         OR (select public.is_platform_admin())
     );
 
-DROP POLICY IF EXISTS app_sync_owner_or_admin_all ON public.app_sync;
-CREATE POLICY app_sync_owner_or_admin_all
-    ON public.app_sync
-    FOR ALL
-    TO authenticated
-    USING (
-        owner_uid = (select auth.uid())
-        OR (select public.is_platform_admin())
-    )
-    WITH CHECK (
-        owner_uid = (select auth.uid())
-        OR (select public.is_platform_admin())
-    );
+-- Optional table: app_sync (absent on some live deployments)
+DO $$
+BEGIN
+    IF to_regclass('public.app_sync') IS NOT NULL THEN
+        EXECUTE 'DROP POLICY IF EXISTS app_sync_owner_or_admin_all ON public.app_sync';
+        EXECUTE $pol$
+            CREATE POLICY app_sync_owner_or_admin_all
+                ON public.app_sync
+                FOR ALL
+                TO authenticated
+                USING (
+                    owner_uid = (select auth.uid())
+                    OR (select public.is_platform_admin())
+                )
+                WITH CHECK (
+                    owner_uid = (select auth.uid())
+                    OR (select public.is_platform_admin())
+                )
+        $pol$;
+    END IF;
+END $$;
+
+-- Live table: crash_reports (authenticated can submit own report; admin manages all)
+DO $$
+BEGIN
+    IF to_regclass('public.crash_reports') IS NOT NULL THEN
+        EXECUTE 'DROP POLICY IF EXISTS crash_reports_owner_or_admin_insert ON public.crash_reports';
+        EXECUTE $pol$
+            CREATE POLICY crash_reports_owner_or_admin_insert
+                ON public.crash_reports
+                FOR INSERT
+                TO authenticated
+                WITH CHECK (
+                    owner_uid = (select auth.uid())
+                    OR (select public.is_platform_admin())
+                )
+        $pol$;
+
+        EXECUTE 'DROP POLICY IF EXISTS crash_reports_admin_select ON public.crash_reports';
+        EXECUTE $pol$
+            CREATE POLICY crash_reports_admin_select
+                ON public.crash_reports
+                FOR SELECT
+                TO authenticated
+                USING ((select public.is_platform_admin()))
+        $pol$;
+
+        EXECUTE 'DROP POLICY IF EXISTS crash_reports_admin_update ON public.crash_reports';
+        EXECUTE $pol$
+            CREATE POLICY crash_reports_admin_update
+                ON public.crash_reports
+                FOR UPDATE
+                TO authenticated
+                USING ((select public.is_platform_admin()))
+                WITH CHECK ((select public.is_platform_admin()))
+        $pol$;
+
+        EXECUTE 'DROP POLICY IF EXISTS crash_reports_admin_delete ON public.crash_reports';
+        EXECUTE $pol$
+            CREATE POLICY crash_reports_admin_delete
+                ON public.crash_reports
+                FOR DELETE
+                TO authenticated
+                USING ((select public.is_platform_admin()))
+        $pol$;
+    END IF;
+END $$;
