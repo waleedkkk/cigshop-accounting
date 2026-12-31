@@ -22,6 +22,7 @@ DROP TABLE IF EXISTS public.support_messages CASCADE;
 DROP TABLE IF EXISTS public.support_tickets CASCADE;
 DROP TABLE IF EXISTS public.platform_settings CASCADE;
 DROP TABLE IF EXISTS public.promo_codes CASCADE;
+DROP TABLE IF EXISTS public.admin_users CASCADE;
 
 -- ── Step 2: Create tables ─────────────────────────────────────
 
@@ -252,24 +253,389 @@ CREATE TABLE public.promo_codes (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 
--- ── Step 3: Disable RLS on all tables (simplest approach) ────
-ALTER TABLE public.users               DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.transactions        DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.transaction_line_items DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.expenses            DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.products            DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.parties             DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.payments            DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.deliveries          DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.delivery_line_items DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.audit_log           DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.app_sync            DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.subscriptions       DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.notifications       DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.support_tickets     DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.support_messages    DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.platform_settings   DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.promo_codes         DISABLE ROW LEVEL SECURITY;
+-- admin_users (platform admin registry referencing auth.users)
+CREATE TABLE public.admin_users (
+    user_id    uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ── Step 3: Auth helper, owner_uid columns, and RLS policies ─
+CREATE OR REPLACE FUNCTION public.is_platform_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.admin_users
+        WHERE user_id = (select auth.uid())
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_platform_admin() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.is_platform_admin() FROM anon;
+GRANT EXECUTE ON FUNCTION public.is_platform_admin() TO authenticated;
+
+-- Tenant isolation columns
+ALTER TABLE public.users                  ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.transactions           ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.transaction_line_items ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.expenses               ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.products               ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.parties                ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.payments               ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.deliveries             ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.delivery_line_items    ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.app_sync               ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.subscriptions          ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.support_tickets        ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+ALTER TABLE public.support_messages       ADD COLUMN owner_uid uuid REFERENCES auth.users(id);
+
+-- Enable RLS on all 17 app tables + admin_users
+ALTER TABLE public.admin_users            ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.users                  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.transactions           ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.transaction_line_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.expenses               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.parties                ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payments               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.deliveries             ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.delivery_line_items    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_log              ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_sync               ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.subscriptions          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.notifications          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.support_tickets        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.support_messages       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_settings      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.promo_codes            ENABLE ROW LEVEL SECURITY;
+
+-- Defense-in-depth: revoke anonymous access
+REVOKE ALL ON TABLE public.admin_users            FROM anon;
+REVOKE ALL ON TABLE public.users                  FROM anon;
+REVOKE ALL ON TABLE public.transactions           FROM anon;
+REVOKE ALL ON TABLE public.transaction_line_items FROM anon;
+REVOKE ALL ON TABLE public.expenses               FROM anon;
+REVOKE ALL ON TABLE public.products               FROM anon;
+REVOKE ALL ON TABLE public.parties                FROM anon;
+REVOKE ALL ON TABLE public.payments               FROM anon;
+REVOKE ALL ON TABLE public.deliveries             FROM anon;
+REVOKE ALL ON TABLE public.delivery_line_items    FROM anon;
+REVOKE ALL ON TABLE public.audit_log              FROM anon;
+REVOKE ALL ON TABLE public.app_sync               FROM anon;
+REVOKE ALL ON TABLE public.subscriptions          FROM anon;
+REVOKE ALL ON TABLE public.notifications          FROM anon;
+REVOKE ALL ON TABLE public.support_tickets        FROM anon;
+REVOKE ALL ON TABLE public.support_messages       FROM anon;
+REVOKE ALL ON TABLE public.platform_settings      FROM anon;
+REVOKE ALL ON TABLE public.promo_codes            FROM anon;
+
+-- admin_users is managed solely via service_role / Supabase SQL Editor
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.admin_users FROM authenticated;
+
+-- RLS policies (authenticated role only; anon denied)
+CREATE POLICY admin_users_select_self
+    ON public.admin_users
+    FOR SELECT
+    TO authenticated
+    USING (user_id = (select auth.uid()));
+
+CREATE POLICY platform_settings_admin_all
+    ON public.platform_settings
+    FOR ALL
+    TO authenticated
+    USING ((select public.is_platform_admin()))
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY promo_codes_admin_all
+    ON public.promo_codes
+    FOR ALL
+    TO authenticated
+    USING ((select public.is_platform_admin()))
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY audit_log_admin_all
+    ON public.audit_log
+    FOR ALL
+    TO authenticated
+    USING ((select public.is_platform_admin()))
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY subscriptions_select_owner_or_admin
+    ON public.subscriptions
+    FOR SELECT
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY subscriptions_admin_insert
+    ON public.subscriptions
+    FOR INSERT
+    TO authenticated
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY subscriptions_admin_update
+    ON public.subscriptions
+    FOR UPDATE
+    TO authenticated
+    USING ((select public.is_platform_admin()))
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY subscriptions_admin_delete
+    ON public.subscriptions
+    FOR DELETE
+    TO authenticated
+    USING ((select public.is_platform_admin()));
+
+CREATE POLICY notifications_select_targeted_or_admin
+    ON public.notifications
+    FOR SELECT
+    TO authenticated
+    USING (
+        target_all = true
+        OR (
+            target_phone IS NOT NULL
+            AND target_phone <> ''
+            AND target_phone = COALESCE(auth.jwt() ->> 'phone', '')
+        )
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY notifications_admin_insert
+    ON public.notifications
+    FOR INSERT
+    TO authenticated
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY notifications_admin_update
+    ON public.notifications
+    FOR UPDATE
+    TO authenticated
+    USING ((select public.is_platform_admin()))
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY notifications_admin_delete
+    ON public.notifications
+    FOR DELETE
+    TO authenticated
+    USING ((select public.is_platform_admin()));
+
+CREATE POLICY support_tickets_owner_or_admin_select
+    ON public.support_tickets
+    FOR SELECT
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY support_tickets_owner_or_admin_insert
+    ON public.support_tickets
+    FOR INSERT
+    TO authenticated
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY support_tickets_owner_or_admin_update
+    ON public.support_tickets
+    FOR UPDATE
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY support_tickets_admin_delete
+    ON public.support_tickets
+    FOR DELETE
+    TO authenticated
+    USING ((select public.is_platform_admin()));
+
+CREATE POLICY support_messages_owner_or_admin_select
+    ON public.support_messages
+    FOR SELECT
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+        OR EXISTS (
+            SELECT 1
+            FROM public.support_tickets t
+            WHERE t.id = support_messages.ticket_id
+              AND t.owner_uid = (select auth.uid())
+        )
+    );
+
+CREATE POLICY support_messages_owner_or_admin_insert
+    ON public.support_messages
+    FOR INSERT
+    TO authenticated
+    WITH CHECK (
+        (select public.is_platform_admin())
+        OR (
+            owner_uid = (select auth.uid())
+            AND EXISTS (
+                SELECT 1
+                FROM public.support_tickets t
+                WHERE t.id = support_messages.ticket_id
+                  AND t.owner_uid = (select auth.uid())
+            )
+        )
+    );
+
+CREATE POLICY support_messages_admin_update
+    ON public.support_messages
+    FOR UPDATE
+    TO authenticated
+    USING ((select public.is_platform_admin()))
+    WITH CHECK ((select public.is_platform_admin()));
+
+CREATE POLICY support_messages_admin_delete
+    ON public.support_messages
+    FOR DELETE
+    TO authenticated
+    USING ((select public.is_platform_admin()));
+
+CREATE POLICY users_owner_or_admin_all
+    ON public.users
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY transactions_owner_or_admin_all
+    ON public.transactions
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY transaction_line_items_owner_or_admin_all
+    ON public.transaction_line_items
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY expenses_owner_or_admin_all
+    ON public.expenses
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY products_owner_or_admin_all
+    ON public.products
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY parties_owner_or_admin_all
+    ON public.parties
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY payments_owner_or_admin_all
+    ON public.payments
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY deliveries_owner_or_admin_all
+    ON public.deliveries
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY delivery_line_items_owner_or_admin_all
+    ON public.delivery_line_items
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
+
+CREATE POLICY app_sync_owner_or_admin_all
+    ON public.app_sync
+    FOR ALL
+    TO authenticated
+    USING (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    )
+    WITH CHECK (
+        owner_uid = (select auth.uid())
+        OR (select public.is_platform_admin())
+    );
 
 -- ── Step 4: Indexes for performance ──────────────────────────
 CREATE INDEX idx_transactions_owner       ON public.transactions(owner_phone);
@@ -286,6 +652,21 @@ CREATE INDEX idx_notifications_phone      ON public.notifications(target_phone);
 CREATE INDEX idx_support_tickets_phone    ON public.support_tickets(user_phone);
 CREATE INDEX idx_support_messages_ticket  ON public.support_messages(ticket_id);
 
+CREATE INDEX idx_users_owner_uid            ON public.users(owner_uid);
+CREATE INDEX idx_transactions_owner_uid     ON public.transactions(owner_uid);
+CREATE INDEX idx_tx_line_items_owner_uid    ON public.transaction_line_items(owner_uid);
+CREATE INDEX idx_expenses_owner_uid         ON public.expenses(owner_uid);
+CREATE INDEX idx_products_owner_uid         ON public.products(owner_uid);
+CREATE INDEX idx_parties_owner_uid          ON public.parties(owner_uid);
+CREATE INDEX idx_payments_owner_uid         ON public.payments(owner_uid);
+CREATE INDEX idx_deliveries_owner_uid       ON public.deliveries(owner_uid);
+CREATE INDEX idx_delivery_items_owner_uid   ON public.delivery_line_items(owner_uid);
+CREATE INDEX idx_app_sync_owner_uid         ON public.app_sync(owner_uid);
+CREATE INDEX idx_subscriptions_owner_uid    ON public.subscriptions(owner_uid);
+CREATE INDEX idx_support_tickets_owner_uid  ON public.support_tickets(owner_uid);
+CREATE INDEX idx_support_messages_owner_uid ON public.support_messages(owner_uid);
+
 -- ── Done ──────────────────────────────────────────────────────
--- All tables created with correct schema matching the Android app.
--- RLS disabled for simplicity (anon key has full access).
+-- All tables created with Row Level Security (RLS) enabled.
+-- Anonymous (anon) access is denied.
+-- Insert your platform admin UUID into public.admin_users to enable admin access.
